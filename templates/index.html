@@ -1,0 +1,547 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Student Report Sender - Dashboard</title>
+    <style>
+        /* CSS Variables: Centralized color scheme for easy theme maintenance */
+        :root {
+            --bg-color: #f1f5f9;
+            --card-bg: #ffffff;
+            --primary: #2563eb;
+            --primary-hover: #1d4ed8;
+            --success: #16a34a;
+            --success-bg: #dcfce7;
+            --warning: #d97706;
+            --warning-bg: #fef3c7;
+            --danger: #dc2626;
+            --danger-bg: #fee2e2;
+            --text-main: #0f172a;
+            --text-muted: #64748b;
+            --border: #e2e8f0;
+        }
+
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        }
+
+        body {
+            background-color: var(--bg-color);
+            color: var(--text-main);
+            padding: 30px 16px;
+            display: flex;
+            justify-content: center;
+        }
+
+        .container {
+            width: 100%;
+            max-width: 960px;
+        }
+
+        /* Safe-Mode Alert Banner */
+        .safe-banner {
+            background-color: #eff6ff;
+            border: 1px solid #bfdbfe;
+            border-left: 5px solid var(--primary);
+            color: #1e40af;
+            padding: 14px 18px;
+            border-radius: 8px;
+            margin-bottom: 24px;
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            font-size: 0.92rem;
+            line-height: 1.4;
+        }
+
+        .safe-banner strong {
+            font-weight: 700;
+        }
+
+        .card {
+            background: var(--card-bg);
+            border-radius: 12px;
+            padding: 24px;
+            box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.05);
+            margin-bottom: 24px;
+            border: 1px solid var(--border);
+        }
+
+        .card h2 {
+            font-size: 1.25rem;
+            margin-bottom: 8px;
+        }
+
+        .card p {
+            color: var(--text-muted);
+            font-size: 0.92rem;
+            margin-bottom: 20px;
+            line-height: 1.5;
+        }
+
+        .upload-form {
+            display: flex;
+            flex-direction: column;
+            gap: 16px;
+        }
+
+        .file-dropzone {
+            border: 2px dashed var(--border);
+            border-radius: 8px;
+            padding: 24px;
+            text-align: center;
+            background: #fafafa;
+            cursor: pointer;
+            transition: border-color 0.2s;
+        }
+
+        .file-dropzone:hover {
+            border-color: var(--primary);
+        }
+
+        .file-input {
+            width: 100%;
+            cursor: pointer;
+        }
+
+        .btn-submit {
+            background-color: var(--primary);
+            color: #ffffff;
+            border: none;
+            border-radius: 6px;
+            padding: 12px 20px;
+            font-size: 0.95rem;
+            font-weight: 600;
+            cursor: pointer;
+            transition: background-color 0.2s;
+        }
+
+        .btn-submit:hover:not(:disabled) {
+            background-color: var(--primary-hover);
+        }
+
+        .btn-submit:disabled {
+            opacity: 0.6;
+            cursor: not-allowed;
+        }
+
+        /* Error Banner */
+        .alert-error {
+            display: none;
+            background-color: var(--danger-bg);
+            border: 1px solid #fca5a5;
+            color: #991b1b;
+            padding: 14px 18px;
+            border-radius: 8px;
+            margin-top: 18px;
+            font-size: 0.9rem;
+            line-height: 1.4;
+        }
+
+        /* Loading Indicator */
+        .status-loading {
+            display: none;
+            align-items: center;
+            gap: 10px;
+            color: var(--primary);
+            font-weight: 500;
+            font-size: 0.9rem;
+            margin-top: 10px;
+        }
+
+        .spinner {
+            width: 16px;
+            height: 16px;
+            border: 2px solid #cbd5e1;
+            border-top-color: var(--primary);
+            border-radius: 50%;
+            animation: spin 0.8s linear infinite;
+        }
+
+        @keyframes spin {
+            to { transform: rotate(360deg); }
+        }
+
+        /* Summary Metric Cards */
+        .stats-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+            gap: 14px;
+            margin-bottom: 24px;
+        }
+
+        .stat-card {
+            padding: 16px;
+            border-radius: 8px;
+            text-align: center;
+            border: 1px solid var(--border);
+            background: #ffffff;
+        }
+
+        .stat-card .number {
+            font-size: 1.7rem;
+            font-weight: 700;
+            margin-bottom: 4px;
+        }
+
+        .stat-card .label {
+            font-size: 0.78rem;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+            color: var(--text-muted);
+            font-weight: 600;
+        }
+
+        .stat-total .number { color: var(--primary); }
+        .stat-matched .number { color: var(--success); }
+        .stat-missing .number { color: var(--warning); }
+        .stat-invalid .number { color: var(--danger); }
+
+        /* Results Table */
+        .table-container {
+            overflow-x: auto;
+            border: 1px solid var(--border);
+            border-radius: 8px;
+        }
+
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 0.88rem;
+            text-align: left;
+        }
+
+        th {
+            background-color: #f8fafc;
+            padding: 12px 14px;
+            font-weight: 600;
+            color: #334155;
+            border-bottom: 1px solid var(--border);
+        }
+
+        td {
+            padding: 12px 14px;
+            border-bottom: 1px solid var(--border);
+            vertical-align: middle;
+        }
+
+        tr:last-child td {
+            border-bottom: none;
+        }
+
+        tr:hover {
+            background-color: #f8fafc;
+        }
+
+        /* Colored Status Badges */
+        .badge {
+            display: inline-block;
+            padding: 4px 10px;
+            border-radius: 9999px;
+            font-size: 0.75rem;
+            font-weight: 700;
+            letter-spacing: 0.03em;
+        }
+
+        .badge-matched {
+            background-color: var(--success-bg);
+            color: #15803d;
+        }
+
+        .badge-missing {
+            background-color: var(--warning-bg);
+            color: #b45309;
+        }
+
+        .badge-invalid {
+            background-color: var(--danger-bg);
+            color: #b91c1c;
+        }
+
+        .mono {
+            font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+            font-size: 0.85rem;
+        }
+    </style>
+</head>
+<body>
+
+<div class="container">
+
+    <!-- 1. Safe-Mode Banner: Always visible to reassure staff & examiners -->
+    <div class="safe-banner">
+        <span style="font-size: 1.3rem;">🛡️</span>
+        <div>
+            <strong>SAFE TEST MODE ACTIVE:</strong>
+            Real WhatsApp messages and pywhatkit calls are strictly disabled. The system will only validate files, match USNs, and simulate delivery.
+        </div>
+    </div>
+
+    <!-- 2. ZIP Archive Upload Form -->
+    <section class="card">
+        <h2>Upload Report Archive</h2>
+        <p>
+            Upload a <strong>.ZIP</strong> archive containing <code>ff.csv</code>
+            (columns: <code>USN</code>, <code>Phone</code>) and student report images
+            (<code>{USN}.jpg / .jpeg / .png</code>).
+        </p>
+
+        <form id="uploadForm" class="upload-form">
+            <div class="file-dropzone">
+                <input type="file" id="zipFileInput" class="file-input" accept=".zip" required>
+            </div>
+            <button type="submit" id="submitBtn" class="btn-submit">
+                Upload & Process Archive
+            </button>
+            <div id="loadingIndicator" class="status-loading">
+                <div class="spinner"></div>
+                <span>Uploading, validating archive security, and matching records...</span>
+            </div>
+        </form>
+
+        <!-- Dynamic Error Container (Prevents XSS via textContent) -->
+        <div id="errorAlert" class="alert-error" role="alert">
+            <strong>Upload Failed: </strong>
+            <span id="errorMessage"></span>
+        </div>
+    </section>
+
+    <!-- 3. Results Section (Hidden until an upload succeeds) -->
+    <section id="resultsSection" class="card" style="display: none;">
+        <h2>Processing & Matching Summary</h2>
+        <p style="margin-bottom: 16px;">
+            Batch: <code id="batchIdDisplay" class="mono"></code> |
+            CSV Location: <code id="csvPathDisplay" class="mono"></code>
+        </p>
+
+        <!-- Summary Metric Cards -->
+        <div class="stats-grid">
+            <div class="stat-card stat-total">
+                <div id="statTotal" class="number">0</div>
+                <div class="label">Total Students</div>
+            </div>
+            <div class="stat-card stat-matched">
+                <div id="statMatched" class="number">0</div>
+                <div class="label">Matched</div>
+            </div>
+            <div class="stat-card stat-missing">
+                <div id="statMissing" class="number">0</div>
+                <div class="label">Missing Image</div>
+            </div>
+            <div class="stat-card stat-invalid">
+                <div id="statInvalid" class="number">0</div>
+                <div class="label">Invalid Row</div>
+            </div>
+        </div>
+
+        <!-- Student Records Table -->
+        <div class="table-container">
+            <table>
+                <thead>
+                    <tr>
+                        <th>#</th>
+                        <th>USN</th>
+                        <th>Parent Phone</th>
+                        <th>Report Image</th>
+                        <th>Status</th>
+                        <th>Details</th>
+                    </tr>
+                </thead>
+                <tbody id="studentTableBody">
+                    <!-- Rows inserted safely via document.createElement & textContent -->
+                </tbody>
+            </table>
+        </div>
+    </section>
+
+</div>
+
+<script>
+    // ========================================================================
+    // DOM ELEMENT REFERENCES
+    // ========================================================================
+    const uploadForm = document.getElementById('uploadForm');
+    const zipFileInput = document.getElementById('zipFileInput');
+    const submitBtn = document.getElementById('submitBtn');
+    const loadingIndicator = document.getElementById('loadingIndicator');
+
+    const errorAlert = document.getElementById('errorAlert');
+    const errorMessage = document.getElementById('errorMessage');
+
+    const resultsSection = document.getElementById('resultsSection');
+    const batchIdDisplay = document.getElementById('batchIdDisplay');
+    const csvPathDisplay = document.getElementById('csvPathDisplay');
+
+    const statTotal = document.getElementById('statTotal');
+    const statMatched = document.getElementById('statMatched');
+    const statMissing = document.getElementById('statMissing');
+    const statInvalid = document.getElementById('statInvalid');
+    const studentTableBody = document.getElementById('studentTableBody');
+
+
+    // ========================================================================
+    // XSS PREVENTION HELPER: SAFELY CREATE TABLE CELLS
+    // ========================================================================
+    /**
+     * Creates a <td> element and assigns text using .textContent.
+     * WHY THIS MATTERS (Viva Point):
+     * Directly concatenating data into innerHTML allows Cross-Site Scripting (XSS)
+     * if the CSV contains malicious strings (e.g. malicious script tags or alert payloads).
+     * Setting .textContent guarantees that the browser treats the data strictly
+     * as raw text, automatically neutralizing any injected HTML or JavaScript tags.
+     */
+    function createSafeCell(text, isMono = false) {
+        const td = document.createElement('td');
+        td.textContent = (text !== null && text !== undefined && text !== '') ? text : 'None';
+        if (isMono) {
+            td.className = 'mono';
+        }
+        return td;
+    }
+
+
+    // ========================================================================
+    // FETCH API & FORM SUBMISSION
+    // ========================================================================
+    uploadForm.addEventListener('submit', async function(event) {
+        // 1. Prevent default full-page reload
+        event.preventDefault();
+
+        // 2. Clear old alerts and hide previous results
+        errorAlert.style.display = 'none';
+        errorMessage.textContent = '';
+        resultsSection.style.display = 'none';
+
+        // 3. Client-side validation: Ensure a file is selected
+        const file = zipFileInput.files[0];
+        if (!file) {
+            showError("Please select a .zip archive before clicking upload.");
+            return;
+        }
+
+        if (!file.name.toLowerCase().endsWith('.zip')) {
+            showError("Selected file is not a .zip archive. Please upload only ZIP files.");
+            return;
+        }
+
+        // 4. Wrap file inside FormData for multipart/form-data POST
+        const formData = new FormData();
+        formData.append('file', file);
+
+        // 5. Disable submit button to prevent double-submissions while processing
+        submitBtn.disabled = true;
+        loadingIndicator.style.display = 'flex';
+
+        try {
+            // 6. Asynchronous HTTP POST request via Fetch API
+            const response = await fetch('/upload', {
+                method: 'POST',
+                body: formData
+            });
+
+            // 7. Parse JSON response from Flask backend
+            const data = await response.json();
+
+            // 8. Handle non-200 HTTP statuses or application error responses
+            if (!response.ok || !data.success) {
+                const failureMsg = data.error || `Server responded with status ${response.status}.`;
+                showError(failureMsg);
+                return;
+            }
+
+            // ================================================================
+            // 9. DOM UPDATES: POPULATE DASHBOARD WITH BACKEND DATA
+            // ================================================================
+            // Safe text insertion for batch metadata
+            batchIdDisplay.textContent = data.batch_id;
+            csvPathDisplay.textContent = data.csv_path;
+
+            // Update Summary Card counters
+            const s = data.summary;
+            statTotal.textContent = s.total;
+            statMatched.textContent = s.matched;
+            statMissing.textContent = s.missing;
+            statInvalid.textContent = s.invalid;
+
+            // Clear previous table rows
+            studentTableBody.innerHTML = '';
+
+            // Construct new rows using safe DOM methods
+            data.students.forEach((student, index) => {
+                const tr = document.createElement('tr');
+
+                // Row index
+                const tdIndex = document.createElement('td');
+                tdIndex.textContent = String(index + 1);
+                tr.appendChild(tdIndex);
+
+                // USN (XSS Safe)
+                const tdUsn = createSafeCell(student.usn, true);
+                tdUsn.style.fontWeight = '600';
+                tr.appendChild(tdUsn);
+
+                // Masked Phone (XSS Safe)
+                tr.appendChild(createSafeCell(student.masked_phone, true));
+
+                // Report Image filename (XSS Safe)
+                tr.appendChild(createSafeCell(student.report_file, true));
+
+                // Status Badge (XSS Safe)
+                const tdStatus = document.createElement('td');
+                const badge = document.createElement('span');
+
+                // Choose badge color based on status
+                let badgeClass = 'badge-invalid';
+                if (student.status === 'MATCHED') {
+                    badgeClass = 'badge-matched';
+                } else if (student.status === 'MISSING_REPORT') {
+                    badgeClass = 'badge-missing';
+                }
+
+                badge.className = `badge ${badgeClass}`;
+                badge.textContent = student.status; // Safe text assignment
+                tdStatus.appendChild(badge);
+                tr.appendChild(tdStatus);
+
+                // Details / Error message (XSS Safe)
+                const tdDetails = createSafeCell(student.details);
+                tdDetails.style.color = '#475569';
+                tdDetails.style.fontSize = '0.84rem';
+                tr.appendChild(tdDetails);
+
+                // Append complete row to table body
+                studentTableBody.appendChild(tr);
+            });
+
+            // Make results visible
+            resultsSection.style.display = 'block';
+
+            // Reset file input so user can upload again if desired
+            zipFileInput.value = '';
+
+        } catch (networkError) {
+            // Catches connectivity loss, DNS failures, or offline server
+            showError("Network connection error: Unable to reach the server. Please check your connection.");
+        } finally {
+            // Re-enable submit button and hide loading indicator
+            submitBtn.disabled = false;
+            loadingIndicator.style.display = 'none';
+        }
+    });
+
+    /**
+     * Displays an error message inside the styled alert container.
+     * Uses .textContent to avoid HTML injection in error messages.
+     */
+    function showError(msg) {
+        errorMessage.textContent = msg;
+        errorAlert.style.display = 'block';
+    }
+</script>
+
+</body>
+</html>
