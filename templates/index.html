@@ -268,6 +268,11 @@
             color: #b91c1c;
         }
 
+        .badge-sent {
+            background-color: #d1fae5;
+            color: #047857;
+        }
+
         .mono {
             font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
             font-size: 0.85rem;
@@ -519,6 +524,8 @@
                 let badgeClass = 'badge-invalid';
                 if (student.status === 'MATCHED') {
                     badgeClass = 'badge-matched';
+                } else if (student.status === 'SENT_SIMULATED') {
+                    badgeClass = 'badge-sent';
                 } else if (student.status === 'MISSING_REPORT') {
                     badgeClass = 'badge-missing';
                 } else if (student.status === 'AMBIGUOUS_IMAGE') {
