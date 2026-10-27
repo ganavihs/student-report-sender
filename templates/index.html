@@ -199,6 +199,7 @@
         .stat-total .number { color: var(--primary); }
         .stat-matched .number { color: var(--success); }
         .stat-missing .number { color: var(--warning); }
+        .stat-ambiguous .number { color: #8b5cf6; }
         .stat-invalid .number { color: var(--danger); }
 
         /* Results Table */
@@ -255,6 +256,11 @@
         .badge-missing {
             background-color: var(--warning-bg);
             color: #b45309;
+        }
+
+        .badge-ambiguous {
+            background-color: #f3e8ff;
+            color: #6b21a8;
         }
 
         .badge-invalid {
@@ -332,6 +338,10 @@
                 <div id="statMissing" class="number">0</div>
                 <div class="label">Missing Image</div>
             </div>
+            <div class="stat-card stat-ambiguous">
+                <div id="statAmbiguous" class="number">0</div>
+                <div class="label">Ambiguous Image</div>
+            </div>
             <div class="stat-card stat-invalid">
                 <div id="statInvalid" class="number">0</div>
                 <div class="label">Invalid Row</div>
@@ -379,6 +389,7 @@
     const statTotal = document.getElementById('statTotal');
     const statMatched = document.getElementById('statMatched');
     const statMissing = document.getElementById('statMissing');
+    const statAmbiguous = document.getElementById('statAmbiguous');
     const statInvalid = document.getElementById('statInvalid');
     const studentTableBody = document.getElementById('studentTableBody');
 
@@ -465,6 +476,7 @@
             statTotal.textContent = s.total;
             statMatched.textContent = s.matched;
             statMissing.textContent = s.missing;
+            statAmbiguous.textContent = s.ambiguous || 0;
             statInvalid.textContent = s.invalid;
 
             // Clear previous table rows
@@ -500,6 +512,8 @@
                     badgeClass = 'badge-matched';
                 } else if (student.status === 'MISSING_REPORT') {
                     badgeClass = 'badge-missing';
+                } else if (student.status === 'AMBIGUOUS_IMAGE') {
+                    badgeClass = 'badge-ambiguous';
                 }
 
                 badge.className = `badge ${badgeClass}`;

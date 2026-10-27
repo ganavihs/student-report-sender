@@ -34,7 +34,8 @@ os.makedirs(UPLOAD_FOLDER, exist_ok=True)
 os.makedirs(EXTRACT_FOLDER, exist_ok=True)
 
 # Security constraints for ZIP archives
-ALLOWED_INNER_EXTENSIONS = {".csv", ".jpg", ".jpeg", ".png"}
+ALLOWED_IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png"}
+ALLOWED_INNER_EXTENSIONS = {".csv"} | ALLOWED_IMAGE_EXTENSIONS
 MAX_ZIP_ENTRIES = 200                         # Prevents inode exhaustion / huge loop attacks
 MAX_UNCOMPRESSED_SIZE = 50 * 1024 * 1024     # 50 MB limit to defend against ZIP bombs
 
@@ -74,78 +75,185 @@ def is_valid_phone(phone_str: str) -> bool:
 def is_safe_path(base_dir: str, target_path: str) -> bool:
     """
     Validates that target_path resolves strictly inside base_dir.
-    WHY: Protects against the 'Zip Slip' vulnerability where malicious archives
-    contain relative filenames like '../../app.py' to overwrite system files.
+    Protects against Zip Slip vulnerabilities on both Windows and POSIX systems.
+
+    WHY: Malicious archives can contain relative paths ('../', '..\\'),
+    Windows drive paths ('C:\\'), UNC network shares ('\\\\server\\share'),
+    NTFS Alternate Data Streams ('file.jpg:stream'), or reserved Windows devices (CON, PRN).
     """
+    if not target_path or not str(target_path).strip():
+        return False
+
+    cleaned = str(target_path).strip()
+
+    # Reject absolute paths, UNC network shares (\\ or //), or Windows drive prefixes (C:)
+    if os.path.isabs(cleaned) or cleaned.startswith(("\\\\", "//")):
+        return False
+    if re.match(r"^[a-zA-Z]:", cleaned):
+        return False
+
+    # Reject Windows Alternate Data Streams (e.g. 'file.jpg:stream')
+    if ":" in cleaned:
+        return False
+
+    # Reject Windows reserved device names (CON, PRN, AUX, NUL, COM1-9, LPT1-9)
+    parts = re.split(r"[\\/]", cleaned)
+    reserved_names = {
+        "CON", "PRN", "AUX", "NUL",
+        *(f"COM{i}" for i in range(1, 10)),
+        *(f"LPT{i}" for i in range(1, 10))
+    }
+    for part in parts:
+        base_part = part.split(".")[0].upper()
+        if base_part in reserved_names:
+            return False
+
     abs_base = os.path.abspath(base_dir)
-    abs_target = os.path.abspath(os.path.join(base_dir, target_path))
-    # Target must either be base directory or a subpath inside it
+    # Normalize path separators to match host operating system
+    normalized_target = cleaned.replace("/", os.sep).replace("\\", os.sep)
+    abs_target = os.path.abspath(os.path.join(base_dir, normalized_target))
+
+    # Path must reside strictly inside base_dir
     return abs_target.startswith(abs_base + os.sep) or abs_target == abs_base
 
 
-def validate_and_match_reports(target_extract_dir: str, csv_relative_path: str):
+def read_csv_with_fallback(full_csv_path: str) -> pd.DataFrame:
     """
-    Reads ff.csv with pandas, validates student records, and matches each USN
-    to its corresponding report image.
+    Reads CSV file handling UTF-8 (with or without BOM) and common legacy encodings.
 
-    WHY pandas?
-    - Automatically handles CSV edge-cases (quotes, whitespace, different line endings).
-    - dtype=str prevents pandas from dropping leading zeros (e.g. USN '0042') or converting
-      phone numbers like '+15550000001' into floating-point numbers or scientific notation.
-
-    WHY case-insensitive matching?
-    - Staff may save images as 'test001.jpg' while the CSV lists 'TEST001'. Normalizing
-      both sides to lowercase ensures dependable matching regardless of operating system.
+    WHY:
+    - College staff export CSV files from Excel, Google Sheets, or LibreOffice.
+    - Excel on Windows frequently adds a UTF-8 BOM or uses Windows-1252 (cp1252).
+    - We try utf-8-sig first, then cp1252 fallback, raising a clear error if neither works.
+    - dtype=str prevents pandas from dropping leading zeros in USNs or altering phone numbers.
     """
-    full_csv_path = os.path.join(target_extract_dir, csv_relative_path)
+    encodings_to_try = ["utf-8-sig", "cp1252"]
+    df = None
 
-    # 1. Read CSV using pandas with dtype=str to preserve exact text representation
-    try:
-        df = pd.read_csv(full_csv_path, dtype=str, encoding="utf-8-sig", keep_default_na=False)
-    except pd.errors.EmptyDataError:
-        raise ValueError("The uploaded 'ff.csv' file is empty.")
+    for enc in encodings_to_try:
+        try:
+            df = pd.read_csv(
+                full_csv_path,
+                dtype=str,
+                encoding=enc,
+                keep_default_na=False,
+                skipinitialspace=True
+            )
+            break
+        except UnicodeDecodeError:
+            continue
+        except pd.errors.EmptyDataError:
+            raise ValueError("The uploaded 'ff.csv' file is completely empty.")
+        except pd.errors.ParserError as pe:
+            raise ValueError(f"Malformed CSV content in 'ff.csv': {str(pe)}")
+
+    if df is None:
+        raise ValueError(
+            "Unable to decode 'ff.csv' due to an unsupported text encoding. "
+            "Please ensure the CSV file is saved in UTF-8 format."
+        )
 
     if df.empty:
         raise ValueError("The uploaded 'ff.csv' contains no data rows.")
 
-    # 2. Strip whitespace from column headers to prevent accidental spacing issues
-    df.columns = [col.strip() for col in df.columns]
+    return df
 
-    # 3. Require presence of 'USN' and 'Phone' columns
-    required_cols = {"USN", "Phone"}
-    if not required_cols.issubset(df.columns):
+
+def validate_and_match_reports(target_extract_dir: str, csv_relative_path: str):
+    """
+    Reads ff.csv, normalizes headers, validates student records, and matches each USN
+    to its corresponding report image.
+
+    Key capabilities:
+    1. Case-insensitive header normalization (USN, usn, Phone, PHONE).
+    2. Rejection of duplicate or ambiguous columns (e.g. both 'USN' and 'usn').
+    3. Blank row handling: ignores rows where BOTH USN and Phone are blank,
+       while continuing to validate rows where only one field is missing.
+    4. Ambiguous image detection: flags students with multiple report images
+       sharing the same stem across directories as AMBIGUOUS_IMAGE.
+    """
+    full_csv_path = os.path.join(target_extract_dir, csv_relative_path)
+
+    # 1. Read CSV using resilient encoding fallback (UTF-8 BOM / UTF-8 / cp1252)
+    df = read_csv_with_fallback(full_csv_path)
+
+    # 2. Inspect and normalize column headers
+    raw_columns = [str(col).strip() for col in df.columns]
+
+    if any(not c for c in raw_columns):
+        raise ValueError("CSV contains one or more empty header column names.")
+
+    # Find columns matching 'usn' and 'phone' (case-insensitive)
+    usn_matches = [c for c in raw_columns if c.lower() == "usn"]
+    phone_matches = [c for c in raw_columns if c.lower() == "phone"]
+
+    # Reject missing or duplicate required columns
+    if len(usn_matches) == 0:
         raise ValueError(
-            f"CSV is missing required columns. Expected 'USN' and 'Phone', but found: {list(df.columns)}"
+            f"CSV is missing required 'USN' column (case-insensitive). Found columns: {raw_columns}"
+        )
+    if len(usn_matches) > 1:
+        raise ValueError(
+            f"Ambiguous or duplicate USN column detected: {usn_matches}. Only one USN column is permitted."
         )
 
-    # 4. Build case-insensitive index of all extracted images
-    # Maps lowercase base name (e.g., 'test001') -> relative file path
-    image_lookup = {}
+    if len(phone_matches) == 0:
+        raise ValueError(
+            f"CSV is missing required 'Phone' column (case-insensitive). Found columns: {raw_columns}"
+        )
+    if len(phone_matches) > 1:
+        raise ValueError(
+            f"Ambiguous or duplicate Phone column detected: {phone_matches}. Only one Phone column is permitted."
+        )
+
+    # Rename recognized columns to standard internal names 'USN' and 'Phone'
+    col_rename = {
+        usn_matches[0]: "USN",
+        phone_matches[0]: "Phone"
+    }
+    df = df.rename(columns=col_rename)
+
+    # 3. Build image candidate lookup dictionary
+    # Maps lowercase stem (e.g. 'test001') -> list of matching relative file paths
+    # WHY: Allows detecting duplicate/conflicting images across subfolders
+    image_candidates = {}
     for root, _, files in os.walk(target_extract_dir):
         for f in files:
             # Skip hidden files
             if f.startswith("."):
                 continue
             stem, ext = os.path.splitext(f)
-            if ext.lower() in {".jpg", ".jpeg", ".png"}:
+            if ext.lower() in ALLOWED_IMAGE_EXTENSIONS:
                 rel_path = os.path.relpath(os.path.join(root, f), target_extract_dir)
                 norm_stem = stem.strip().lower()
-                # Store the first occurrence if multiple exist
-                if norm_stem not in image_lookup:
-                    image_lookup[norm_stem] = rel_path
+                if norm_stem not in image_candidates:
+                    image_candidates[norm_stem] = []
+                image_candidates[norm_stem].append(rel_path)
 
-    # 5. Row-by-row validation & matching
+    # 4. Row-by-row validation & matching
     seen_usns = set()
-    summary = {"total": 0, "matched": 0, "missing": 0, "invalid": 0}
+    summary = {
+        "total": 0,
+        "matched": 0,
+        "missing": 0,
+        "ambiguous": 0,
+        "invalid": 0
+    }
     students = []
 
     for index, row in df.iterrows():
         raw_usn = str(row.get("USN", "")).strip()
         raw_phone = str(row.get("Phone", "")).strip()
+
+        # Rule: Ignore rows where BOTH USN and Phone are blank or whitespace-only
+        # (common with trailing rows produced by Excel exports)
+        if not raw_usn and not raw_phone:
+            continue
+
         masked = mask_phone(raw_phone)
         report_file = None
 
-        # Check A: Empty USN
+        # Check A: Missing/Empty USN (when Phone is present)
         if not raw_usn:
             status = "INVALID_USN"
             details = "USN is empty or blank."
@@ -163,17 +271,25 @@ def validate_and_match_reports(target_extract_dir: str, csv_relative_path: str):
             # Check C: Invalid Phone Number format
             if not is_valid_phone(raw_phone):
                 status = "INVALID_PHONE"
-                details = f"Invalid phone format. Must begin with '+' and country code, followed by 10-15 digits."
+                details = "Invalid phone format. Must begin with '+' and country code, followed by 10-15 digits."
                 summary["invalid"] += 1
 
             else:
-                # Check D: Case-insensitive image matching ({USN}.jpg/jpeg/png)
+                # Check D: Image matching & ambiguous duplicate detection
                 usn_key = raw_usn.lower()
-                if usn_key in image_lookup:
+                candidates = image_candidates.get(usn_key, [])
+
+                if len(candidates) == 1:
                     status = "MATCHED"
-                    report_file = image_lookup[usn_key]
+                    report_file = candidates[0]
                     details = "Report image matched successfully."
                     summary["matched"] += 1
+                elif len(candidates) > 1:
+                    status = "AMBIGUOUS_IMAGE"
+                    report_file = None
+                    file_list = ", ".join(f"'{p}'" for p in sorted(candidates))
+                    details = f"Multiple conflicting report images found: {file_list}. Please remove duplicates."
+                    summary["ambiguous"] += 1
                 else:
                     status = "MISSING_REPORT"
                     details = f"No image named '{raw_usn}.jpg / .jpeg / .png' found in archive."
@@ -187,6 +303,9 @@ def validate_and_match_reports(target_extract_dir: str, csv_relative_path: str):
             "status": status,
             "details": details
         })
+
+    if summary["total"] == 0:
+        raise ValueError("The uploaded 'ff.csv' contains no student data rows after skipping blank lines.")
 
     return summary, students
 
@@ -280,7 +399,7 @@ def upload_file():
             if not entries:
                 raise ValueError("ZIP archive contains no files.")
 
-            # 9. Limit maximum entry count
+            # 9. Limit maximum entry count (ZIP bomb defense)
             if len(entries) > MAX_ZIP_ENTRIES:
                 raise ValueError(
                     f"ZIP contains {len(entries)} items, which exceeds the safety limit of {MAX_ZIP_ENTRIES} entries."
@@ -297,7 +416,7 @@ def upload_file():
                         f"Uncompressed archive size exceeds safety limit of {MAX_UNCOMPRESSED_SIZE // (1024 * 1024)} MB."
                     )
 
-                # Path traversal / Zip Slip validation
+                # Path traversal / Zip Slip validation (including Windows-specific paths)
                 if not is_safe_path(target_extract_dir, member.filename):
                     raise ValueError(f"Security error: path traversal attempt detected in '{member.filename}'.")
 

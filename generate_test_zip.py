@@ -8,10 +8,13 @@ WHY THIS SCRIPT EXISTS:
 - Provides a comprehensive mix of test cases:
   1. Matched reports (lowercase and uppercase extensions: .jpg, .png, .jpeg)
   2. Missing report image
-  3. Invalid phone format (missing '+' country code)
-  4. Invalid phone format (too short)
-  5. Duplicate USN
-  6. Empty / blank USN
+  3. Ambiguous duplicate report images in different subfolders
+  4. Invalid phone format (missing '+' country code)
+  5. Invalid phone format (too short)
+  6. Duplicate USN
+  7. Empty / blank USN
+  8. Trailing blank rows (safely ignored)
+  9. Case-variant CSV headers (usn, Phone)
 - Creates valid 1x1 pixel image files so image viewers can open them without errors.
 """
 
@@ -36,7 +39,8 @@ TINY_PNG = (
 )
 
 # CSV data featuring diverse real-world validation scenarios
-CSV_DATA = """USN,Phone
+# Notice: 'usn,Phone' tests case-insensitive header normalization
+CSV_DATA = """usn,Phone
 TEST001,+15550000001
 TEST002,+15550000002
 TEST003,+15550000003
@@ -44,7 +48,10 @@ TEST004,+15550000004
 TEST005,15550000005
 TEST006,+1555
 TEST001,+15550000001
+TEST007,+15550000007
 ,+15550000008
+,
+   ,   
 """
 
 def create_sample_zip(output_path="sample_reports.zip"):
@@ -63,11 +70,16 @@ def create_sample_zip(output_path="sample_reports.zip"):
         # TEST003.jpeg (JPEG extension test)
         zip_file.writestr("TEST003.jpeg", TINY_JPEG)
 
+        # TEST007 has duplicate images in two subfolders (tests AMBIGUOUS_IMAGE)
+        zip_file.writestr("folderA/test007.jpg", TINY_JPEG)
+        zip_file.writestr("folderB/TEST007.png", TINY_PNG)
+
         # NOTE: TEST004 has NO image in the zip (tests MISSING_REPORT)
         # NOTE: TEST005 has an invalid phone number without '+' (tests INVALID_PHONE)
         # NOTE: TEST006 has a phone number with fewer than 10 digits (tests INVALID_PHONE)
         # NOTE: Second TEST001 row tests DUPLICATE_USN
-        # NOTE: Final row has no USN to test INVALID_USN
+        # NOTE: Empty USN row tests INVALID_USN
+        # NOTE: Trailing blank rows are ignored automatically
 
     print(f"[SUCCESS] '{output_path}' created successfully!")
     print("Test cases included in ff.csv:")
@@ -78,9 +90,10 @@ def create_sample_zip(output_path="sample_reports.zip"):
     print("  5. TEST005 -> Invalid Phone (missing '+' country code)")
     print("  6. TEST006 -> Invalid Phone (too short, < 10 digits)")
     print("  7. TEST001 -> Duplicate USN (tests DUPLICATE_USN status)")
-    print("  8. [Empty] -> Empty USN (tests INVALID_USN status)")
+    print("  8. TEST007 -> Ambiguous Image (tests AMBIGUOUS_IMAGE status)")
+    print("  9. [Empty] -> Empty USN (tests INVALID_USN status)")
+    print(" 10. [Blank rows] -> Trailing blank rows safely ignored")
 
 
 if __name__ == "__main__":
     create_sample_zip()
-
