@@ -19,7 +19,7 @@ PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
-from app import app, is_safe_path
+from app import app, is_safe_path, safe_dispatch_whatsapp, UPLOAD_FOLDER, EXTRACT_FOLDER
 
 
 def make_test_zip(file_dict):
@@ -209,6 +209,41 @@ class TestStage2Validation(unittest.TestCase):
     def test_is_safe_path_blocks_unc_shares(self):
         """UNC network paths (\\\\server\\share) must be rejected."""
         self.assertFalse(is_safe_path(r"C:\safe\extract", r"\\evil_server\share\file.jpg"))
+
+    def test_is_safe_path_blocks_null_bytes(self):
+        """Null bytes inside filenames must be rejected."""
+        self.assertFalse(is_safe_path(r"C:\safe\extract", "report.jpg\0../../evil.sh"))
+
+    def test_is_safe_path_blocks_double_dot_traversal(self):
+        """Path segments with '..' must be rejected."""
+        self.assertFalse(is_safe_path(r"C:\safe\extract", "sub/../../evil.jpg"))
+        self.assertFalse(is_safe_path(r"C:\safe\extract", "..\\evil.jpg"))
+
+    def test_cleanup_after_failed_upload(self):
+        """Failed upload must clean up all temporary files in uploads/ and extracted_reports/."""
+        # Initial file counts
+        initial_uploads = len(os.listdir(UPLOAD_FOLDER))
+        initial_extracts = len(os.listdir(EXTRACT_FOLDER))
+
+        # Upload a corrupted / rejected zip (missing ff.csv)
+        bad_zip = make_test_zip({"only_image.jpg": b"fake_data"})
+        res = self.client.post("/upload", data={"file": (bad_zip, "bad.zip")}, content_type="multipart/form-data")
+        self.assertEqual(res.status_code, 400)
+
+        # Verify no orphan files remain in uploads/ or extracted_reports/
+        current_uploads = len(os.listdir(UPLOAD_FOLDER))
+        current_extracts = len(os.listdir(EXTRACT_FOLDER))
+        self.assertEqual(current_uploads, initial_uploads)
+        self.assertEqual(current_extracts, initial_extracts)
+
+    def test_safe_dispatch_whatsapp_simulation(self):
+        """safe_dispatch_whatsapp must return a simulated response and never call pywhatkit when SAFE_TEST_MODE is True."""
+        self.assertTrue(app.config["SAFE_TEST_MODE"])
+        result = safe_dispatch_whatsapp("+15550000001", "TEST001.jpg", "TEST001")
+        self.assertTrue(result["success"])
+        self.assertTrue(result["simulated"])
+        self.assertEqual(result["masked_phone"], "***-***-0001")
+        self.assertIn("[SAFE MODE]", result["message"])
 
 
 if __name__ == "__main__":

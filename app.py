@@ -44,6 +44,24 @@ MAX_UNCOMPRESSED_SIZE = 50 * 1024 * 1024     # 50 MB limit to defend against ZIP
 # HELPER FUNCTIONS
 # ============================================================================
 
+def cleanup_paths(*paths):
+    """
+    Safely removes files and directories without raising exceptions.
+    WHY: Prevents disk clutter from failed or corrupted uploads while ensuring
+    any file locking on Windows does not crash the server.
+    """
+    for p in paths:
+        if not p:
+            continue
+        try:
+            if os.path.isdir(p):
+                shutil.rmtree(p, ignore_errors=True)
+            elif os.path.isfile(p):
+                os.remove(p)
+        except OSError:
+            pass
+
+
 def mask_phone(phone_str: str) -> str:
     """
     Masks a phone number to protect privacy, leaving only the last 4 digits visible.
@@ -79,12 +97,17 @@ def is_safe_path(base_dir: str, target_path: str) -> bool:
 
     WHY: Malicious archives can contain relative paths ('../', '..\\'),
     Windows drive paths ('C:\\'), UNC network shares ('\\\\server\\share'),
-    NTFS Alternate Data Streams ('file.jpg:stream'), or reserved Windows devices (CON, PRN).
+    NTFS Alternate Data Streams ('file.jpg:stream'), null bytes ('\\0'),
+    or reserved Windows devices (CON, PRN).
     """
     if not target_path or not str(target_path).strip():
         return False
 
     cleaned = str(target_path).strip()
+
+    # Reject null bytes (used in path truncation exploits)
+    if "\0" in cleaned:
+        return False
 
     # Reject absolute paths, UNC network shares (\\ or //), or Windows drive prefixes (C:)
     if os.path.isabs(cleaned) or cleaned.startswith(("\\\\", "//")):
@@ -96,8 +119,12 @@ def is_safe_path(base_dir: str, target_path: str) -> bool:
     if ":" in cleaned:
         return False
 
-    # Reject Windows reserved device names (CON, PRN, AUX, NUL, COM1-9, LPT1-9)
+    # Reject any path containing '..' directory traversal segments
     parts = re.split(r"[\\/]", cleaned)
+    if any(p == ".." for p in parts):
+        return False
+
+    # Reject Windows reserved device names (CON, PRN, AUX, NUL, COM1-9, LPT1-9)
     reserved_names = {
         "CON", "PRN", "AUX", "NUL",
         *(f"COM{i}" for i in range(1, 10)),
@@ -310,6 +337,38 @@ def validate_and_match_reports(target_extract_dir: str, csv_relative_path: str):
     return summary, students
 
 
+def safe_dispatch_whatsapp(phone: str, report_path: str, usn: str) -> dict:
+    """
+    Guarded dispatcher for WhatsApp report delivery.
+
+    ACCIDENTAL SENDING DEFENSE:
+    1. Strictly checks app.config['SAFE_TEST_MODE'] (defaults to True).
+    2. When SAFE_TEST_MODE is True, pywhatkit is NEVER imported or called.
+    3. All phone numbers are strictly masked in logs and returned responses.
+    4. Simulation mode returns a safe mocked delivery confirmation.
+    """
+    masked = mask_phone(phone)
+
+    # Strict check: if safe test mode is enabled (default), NEVER make external calls
+    if app.config.get("SAFE_TEST_MODE", True):
+        # Simulation only: zero external network activity
+        return {
+            "success": True,
+            "simulated": True,
+            "usn": usn,
+            "masked_phone": masked,
+            "report_file": os.path.basename(report_path) if report_path else None,
+            "message": f"[SAFE MODE] Simulation: Report for {usn} to {masked} recorded without sending."
+        }
+
+    # Safety tripwire: If SAFE_TEST_MODE were ever toggled False,
+    # prevent accidental execution without explicit administrator setup
+    raise RuntimeError(
+        "Direct WhatsApp dispatching is disabled by security policy. "
+        "SAFE_TEST_MODE must remain True in this development environment."
+    )
+
+
 # ============================================================================
 # ERROR HANDLERS
 # ============================================================================
@@ -351,47 +410,49 @@ def status():
 def upload_file():
     """
     Handles ZIP upload, enforces multi-layer security validations,
-    extracts contents into an isolated batch directory, and matches
-    CSV student entries with their corresponding report images.
+    safely extracts contents with real-time decompressed size limits,
+    and matches CSV student entries with their corresponding report images.
+    Guarantees full file cleanup on any validation or extraction failure.
     """
-    # 1. Verify file part exists in the multipart request
-    if "file" not in request.files:
-        return jsonify({"success": False, "error": "No file field found in the upload request."}), 400
-
-    file = request.files["file"]
-
-    # 2. Verify user actually selected a file
-    if not file or file.filename.strip() == "":
-        return jsonify({"success": False, "error": "No file was selected for upload."}), 400
-
-    # 3. Check filename extension
-    original_name = file.filename
-    if not original_name.lower().endswith(".zip"):
-        return jsonify({"success": False, "error": "Invalid file type. Only .zip archives are allowed."}), 400
-
-    # 4. Sanitize the filename
-    safe_name = secure_filename(original_name)
-    if not safe_name:
-        safe_name = "upload.zip"
-
-    # 5. Save uploaded file to uploads/ with unique timestamp to prevent collisions
-    timestamp_prefix = datetime.now().strftime("%Y%m%d_%H%M%S")
-    unique_zip_name = f"{timestamp_prefix}_{uuid.uuid4().hex[:6]}_{safe_name}"
-    saved_zip_path = os.path.join(UPLOAD_FOLDER, unique_zip_name)
-    file.save(saved_zip_path)
-
-    # 6. Validate magic bytes (Is it genuinely a ZIP archive?)
-    if not zipfile.is_zipfile(saved_zip_path):
-        if os.path.exists(saved_zip_path):
-            os.remove(saved_zip_path)
-        return jsonify({"success": False, "error": "Uploaded file is corrupted or not a valid ZIP archive."}), 400
-
-    # 7. Create a unique isolated extraction folder under extracted_reports/
-    batch_folder_name = f"batch_{timestamp_prefix}_{uuid.uuid4().hex[:6]}"
-    target_extract_dir = os.path.join(EXTRACT_FOLDER, batch_folder_name)
-    os.makedirs(target_extract_dir, exist_ok=True)
+    saved_zip_path = None
+    target_extract_dir = None
 
     try:
+        # 1. Verify file part exists in the multipart request
+        if "file" not in request.files:
+            return jsonify({"success": False, "error": "No file field found in the upload request."}), 400
+
+        file = request.files["file"]
+
+        # 2. Verify user actually selected a file
+        if not file or file.filename.strip() == "":
+            return jsonify({"success": False, "error": "No file was selected for upload."}), 400
+
+        # 3. Check filename extension
+        original_name = file.filename
+        if not original_name.lower().endswith(".zip"):
+            return jsonify({"success": False, "error": "Invalid file type. Only .zip archives are allowed."}), 400
+
+        # 4. Sanitize the filename
+        safe_name = secure_filename(original_name)
+        if not safe_name:
+            safe_name = "upload.zip"
+
+        # 5. Save uploaded file to uploads/ with unique timestamp to prevent collisions
+        timestamp_prefix = datetime.now().strftime("%Y%m%d_%H%M%S")
+        unique_zip_name = f"{timestamp_prefix}_{uuid.uuid4().hex[:6]}_{safe_name}"
+        saved_zip_path = os.path.join(UPLOAD_FOLDER, unique_zip_name)
+        file.save(saved_zip_path)
+
+        # 6. Validate magic bytes (Is it genuinely a ZIP archive?)
+        if not zipfile.is_zipfile(saved_zip_path):
+            raise ValueError("Uploaded file is corrupted or not a valid ZIP archive.")
+
+        # 7. Create a unique isolated extraction folder under extracted_reports/
+        batch_folder_name = f"batch_{timestamp_prefix}_{uuid.uuid4().hex[:6]}"
+        target_extract_dir = os.path.join(EXTRACT_FOLDER, batch_folder_name)
+        os.makedirs(target_extract_dir, exist_ok=True)
+
         with zipfile.ZipFile(saved_zip_path, "r") as zip_ref:
             entries = zip_ref.infolist()
 
@@ -405,18 +466,16 @@ def upload_file():
                     f"ZIP contains {len(entries)} items, which exceeds the safety limit of {MAX_ZIP_ENTRIES} entries."
                 )
 
-            # 10. Check total uncompressed size & inspect every member path
-            total_uncompressed_size = 0
+            # 10. Preliminary entry inspection & path traversal validation
             has_csv = False
 
             for member in entries:
-                total_uncompressed_size += member.file_size
-                if total_uncompressed_size > MAX_UNCOMPRESSED_SIZE:
-                    raise ValueError(
-                        f"Uncompressed archive size exceeds safety limit of {MAX_UNCOMPRESSED_SIZE // (1024 * 1024)} MB."
-                    )
+                # Symlink defense: Block symbolic links (prevents symlink-based Zip Slip)
+                # In ZIP metadata, Unix file mode 0o120000 denotes a symbolic link
+                if (member.external_attr >> 16) & 0o120000 == 0o120000:
+                    raise ValueError(f"Security error: symbolic links are forbidden in ZIP archive ('{member.filename}').")
 
-                # Path traversal / Zip Slip validation (including Windows-specific paths)
+                # Path traversal / Zip Slip validation (including Windows drive letters, UNC, ADS)
                 if not is_safe_path(target_extract_dir, member.filename):
                     raise ValueError(f"Security error: path traversal attempt detected in '{member.filename}'.")
 
@@ -439,45 +498,63 @@ def upload_file():
             if not has_csv:
                 raise ValueError("Required file 'ff.csv' was not found inside the ZIP archive.")
 
-            # 12. Safe extraction
-            zip_ref.extractall(target_extract_dir)
+            # 12. Safe streaming extraction with REAL-TIME decompressed byte counting
+            # WHY: Prevents zip bombs with forged/spoofed uncompressed size headers
+            total_extracted_bytes = 0
 
-    except Exception as validation_error:
-        # Clean up both the uploaded ZIP and the batch folder on any validation failure
-        if os.path.exists(saved_zip_path):
-            os.remove(saved_zip_path)
-        shutil.rmtree(target_extract_dir, ignore_errors=True)
-        return jsonify({"success": False, "error": str(validation_error)}), 400
+            for member in entries:
+                if member.is_dir():
+                    continue
 
-    # 13. Walk the extracted directory to locate ff.csv (supports subfolders)
-    detected_csv_path = None
-    for root, _, files in os.walk(target_extract_dir):
-        for f in files:
-            if f.lower() == "ff.csv":
-                detected_csv_path = os.path.relpath(os.path.join(root, f), target_extract_dir)
+                entry_basename = os.path.basename(member.filename)
+                if member.filename.startswith("__MACOSX/") or entry_basename.startswith("."):
+                    continue
+
+                normalized_rel = member.filename.replace("/", os.sep).replace("\\", os.sep)
+                dest_path = os.path.join(target_extract_dir, normalized_rel)
+                os.makedirs(os.path.dirname(dest_path), exist_ok=True)
+
+                # Stream file chunks while checking real bytes written to disk
+                with zip_ref.open(member) as source, open(dest_path, "wb") as target:
+                    while True:
+                        chunk = source.read(65536)  # 64 KB chunk
+                        if not chunk:
+                            break
+                        total_extracted_bytes += len(chunk)
+                        if total_extracted_bytes > MAX_UNCOMPRESSED_SIZE:
+                            raise ValueError(
+                                f"Actual uncompressed ZIP size exceeded safety limit of "
+                                f"{MAX_UNCOMPRESSED_SIZE // (1024 * 1024)} MB."
+                            )
+                        target.write(chunk)
+
+        # 13. Walk the extracted directory to locate ff.csv (supports subfolders)
+        detected_csv_path = None
+        for root, _, files in os.walk(target_extract_dir):
+            for f in files:
+                if f.lower() == "ff.csv":
+                    detected_csv_path = os.path.relpath(os.path.join(root, f), target_extract_dir)
+                    break
+            if detected_csv_path:
                 break
-        if detected_csv_path:
-            break
 
-    # 14. Validate CSV and match USNs to report images
-    try:
+        # 14. Validate CSV and match USNs to report images
         summary, students = validate_and_match_reports(target_extract_dir, detected_csv_path)
-    except Exception as match_error:
-        # Clean up on data processing error
-        if os.path.exists(saved_zip_path):
-            os.remove(saved_zip_path)
-        shutil.rmtree(target_extract_dir, ignore_errors=True)
-        return jsonify({"success": False, "error": str(match_error)}), 400
 
-    # 15. Return structured JSON with summary statistics and per-student details
-    return jsonify({
-        "success": True,
-        "message": "Archive uploaded, validated, and reports matched successfully.",
-        "batch_id": batch_folder_name,
-        "csv_path": detected_csv_path,
-        "summary": summary,
-        "students": students
-    }), 200
+        # 15. Return structured JSON with summary statistics and per-student details
+        return jsonify({
+            "success": True,
+            "message": "Archive uploaded, validated, and reports matched successfully.",
+            "batch_id": batch_folder_name,
+            "csv_path": detected_csv_path,
+            "summary": summary,
+            "students": students
+        }), 200
+
+    except Exception as failure:
+        # Guarantee full cleanup of temporary files and extracted folders on any failure
+        cleanup_paths(saved_zip_path, target_extract_dir)
+        return jsonify({"success": False, "error": str(failure)}), 400
 
 
 if __name__ == "__main__":
