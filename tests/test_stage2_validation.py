@@ -1,15 +1,19 @@
 """
 tests/test_stage2_validation.py
 ================================
-Automated test suite for Stage 2 improvements:
+Comprehensive automated test suite for Student Report Sender:
 1. CSV header normalization (case-insensitivity, ambiguity rejection).
 2. Conflicting duplicate report image detection (AMBIGUOUS_IMAGE).
 3. Blank row handling & CSV encodings (UTF-8 BOM, cp1252 fallback, malformed CSV).
 4. Windows path traversal & ZIP safety checks.
+5. Complete upload workflow: valid ZIP matching (root and subfolder).
+6. Invalid ZIP rejections (disallowed extensions, non-zip, empty zip, entry limits).
+7. Comprehensive cleanup after failed uploads.
 """
 
 import io
 import os
+import shutil
 import sys
 import unittest
 import zipfile
@@ -35,9 +39,27 @@ def make_test_zip(file_dict):
     return buf
 
 
-class TestStage2Validation(unittest.TestCase):
+class TestReportSenderWorkflow(unittest.TestCase):
     def setUp(self):
         self.client = app.test_client()
+        self._clear_test_folders()
+
+    def tearDown(self):
+        self._clear_test_folders()
+
+    def _clear_test_folders(self):
+        """Helper to ensure upload and extraction directories are kept clean."""
+        for folder in [UPLOAD_FOLDER, EXTRACT_FOLDER]:
+            if os.path.exists(folder):
+                for item in os.listdir(folder):
+                    p = os.path.join(folder, item)
+                    if os.path.isdir(p):
+                        shutil.rmtree(p, ignore_errors=True)
+                    elif os.path.isfile(p):
+                        try:
+                            os.remove(p)
+                        except OSError:
+                            pass
 
     # ========================================================================
     # 1. CSV HEADER NORMALIZATION & AMBIGUITY REJECTION
@@ -219,23 +241,6 @@ class TestStage2Validation(unittest.TestCase):
         self.assertFalse(is_safe_path(r"C:\safe\extract", "sub/../../evil.jpg"))
         self.assertFalse(is_safe_path(r"C:\safe\extract", "..\\evil.jpg"))
 
-    def test_cleanup_after_failed_upload(self):
-        """Failed upload must clean up all temporary files in uploads/ and extracted_reports/."""
-        # Initial file counts
-        initial_uploads = len(os.listdir(UPLOAD_FOLDER))
-        initial_extracts = len(os.listdir(EXTRACT_FOLDER))
-
-        # Upload a corrupted / rejected zip (missing ff.csv)
-        bad_zip = make_test_zip({"only_image.jpg": b"fake_data"})
-        res = self.client.post("/upload", data={"file": (bad_zip, "bad.zip")}, content_type="multipart/form-data")
-        self.assertEqual(res.status_code, 400)
-
-        # Verify no orphan files remain in uploads/ or extracted_reports/
-        current_uploads = len(os.listdir(UPLOAD_FOLDER))
-        current_extracts = len(os.listdir(EXTRACT_FOLDER))
-        self.assertEqual(current_uploads, initial_uploads)
-        self.assertEqual(current_extracts, initial_extracts)
-
     def test_safe_dispatch_whatsapp_simulation(self):
         """safe_dispatch_whatsapp must return a simulated response and never call pywhatkit when SAFE_TEST_MODE is True."""
         self.assertTrue(app.config["SAFE_TEST_MODE"])
@@ -245,7 +250,136 @@ class TestStage2Validation(unittest.TestCase):
         self.assertEqual(result["masked_phone"], "***-***-0001")
         self.assertIn("[SAFE MODE]", result["message"])
 
+    # ========================================================================
+    # 5. COMPLETE UPLOAD WORKFLOW (VALID ZIP MATCHING)
+    # ========================================================================
+
+    def test_complete_valid_zip_workflow(self):
+        """End-to-end test with multiple students, images in subfolders, masked phones, and summary."""
+        csv_content = (
+            "USN,Phone\n"
+            "TEST001,+15550000001\n"
+            "TEST002,+15550000002\n"
+            "TEST003,+15550000003\n"
+        )
+        zip_buf = make_test_zip({
+            "reports_folder/ff.csv": csv_content,
+            "reports_folder/images/test001.jpg": b"img_1",
+            "reports_folder/TEST002.png": b"img_2"
+            # TEST003 has no image -> MISSING_REPORT
+        })
+
+        res = self.client.post("/upload", data={"file": (zip_buf, "reports.zip")}, content_type="multipart/form-data")
+        self.assertEqual(res.status_code, 200)
+        data = res.get_json()
+
+        self.assertTrue(data["success"])
+        self.assertIn("batch_", data["batch_id"])
+        self.assertIn("ff.csv", data["csv_path"])
+
+        summary = data["summary"]
+        self.assertEqual(summary["total"], 3)
+        self.assertEqual(summary["matched"], 2)
+        self.assertEqual(summary["missing"], 1)
+        self.assertEqual(summary["invalid"], 0)
+        self.assertEqual(summary["ambiguous"], 0)
+
+        students = data["students"]
+        self.assertEqual(len(students), 3)
+
+        # TEST001 matched
+        self.assertEqual(students[0]["usn"], "TEST001")
+        self.assertEqual(students[0]["status"], "MATCHED")
+        self.assertEqual(students[0]["masked_phone"], "***-***-0001")
+        self.assertIn("test001.jpg", students[0]["report_file"])
+
+        # TEST002 matched
+        self.assertEqual(students[1]["usn"], "TEST002")
+        self.assertEqual(students[1]["status"], "MATCHED")
+        self.assertEqual(students[1]["masked_phone"], "***-***-0002")
+        self.assertIn("TEST002.png", students[1]["report_file"])
+
+        # TEST003 missing image
+        self.assertEqual(students[2]["usn"], "TEST003")
+        self.assertEqual(students[2]["status"], "MISSING_REPORT")
+        self.assertEqual(students[2]["masked_phone"], "***-***-0003")
+        self.assertIsNone(students[2]["report_file"])
+
+    # ========================================================================
+    # 6. INVALID ZIP REJECTION & REQUEST VALIDATION
+    # ========================================================================
+
+    def test_non_zip_extension_rejected(self):
+        """Uploads with extensions other than .zip must be rejected with HTTP 400."""
+        text_data = (io.BytesIO(b"Hello world"), "notes.txt")
+        res = self.client.post("/upload", data={"file": text_data}, content_type="multipart/form-data")
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("Only .zip archives are allowed", res.get_json()["error"])
+
+    def test_no_file_selected_rejected(self):
+        """Uploading without selecting a file must be rejected with HTTP 400."""
+        res = self.client.post("/upload", data={}, content_type="multipart/form-data")
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("No file field found", res.get_json()["error"])
+
+    def test_empty_zip_archive_rejected(self):
+        """A ZIP archive containing 0 entries must be rejected with HTTP 400."""
+        empty_buf = make_test_zip({})
+        res = self.client.post("/upload", data={"file": (empty_buf, "empty.zip")}, content_type="multipart/form-data")
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("contains no files", res.get_json()["error"])
+
+    def test_disallowed_inner_file_rejected(self):
+        """A ZIP archive containing forbidden files (e.g. .py or .exe) must be rejected."""
+        bad_zip = make_test_zip({
+            "ff.csv": "USN,Phone\nTEST001,+15550000001\n",
+            "exploit.py": "print('malicious')"
+        })
+        res = self.client.post("/upload", data={"file": (bad_zip, "bad_files.zip")}, content_type="multipart/form-data")
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("Forbidden file", res.get_json()["error"])
+
+    def test_too_many_entries_limit_rejected(self):
+        """A ZIP containing more than MAX_ZIP_ENTRIES (200) entries must be rejected."""
+        large_dict = {"ff.csv": "USN,Phone\nTEST001,+15550000001\n"}
+        for i in range(205):
+            large_dict[f"report_{i}.jpg"] = b"img"
+        bomb_zip = make_test_zip(large_dict)
+        res = self.client.post("/upload", data={"file": (bomb_zip, "bomb.zip")}, content_type="multipart/form-data")
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("exceeds the safety limit", res.get_json()["error"])
+
+    # ========================================================================
+    # 7. CLEANUP AFTER FAILED UPLOADS
+    # ========================================================================
+
+    def test_cleanup_after_missing_csv_failure(self):
+        """Missing ff.csv failure must leave 0 orphan files in uploads/ and extracted_reports/."""
+        bad_zip = make_test_zip({"only_image.jpg": b"fake_data"})
+        res = self.client.post("/upload", data={"file": (bad_zip, "no_csv.zip")}, content_type="multipart/form-data")
+        self.assertEqual(res.status_code, 400)
+        self.assertEqual(len(os.listdir(UPLOAD_FOLDER)), 0)
+        self.assertEqual(len(os.listdir(EXTRACT_FOLDER)), 0)
+
+    def test_cleanup_after_fake_zip_failure(self):
+        """Corrupted/fake ZIP upload must leave 0 orphan files in uploads/ and extracted_reports/."""
+        fake_zip = (io.BytesIO(b"This is not a zip"), "corrupt.zip")
+        res = self.client.post("/upload", data={"file": fake_zip}, content_type="multipart/form-data")
+        self.assertEqual(res.status_code, 400)
+        self.assertEqual(len(os.listdir(UPLOAD_FOLDER)), 0)
+        self.assertEqual(len(os.listdir(EXTRACT_FOLDER)), 0)
+
+    def test_cleanup_after_disallowed_file_failure(self):
+        """Forbidden file in ZIP must clean up all temporary files."""
+        bad_zip = make_test_zip({
+            "ff.csv": "USN,Phone\nTEST001,+15550000001\n",
+            "evil.exe": b"\x4d\x5a"
+        })
+        res = self.client.post("/upload", data={"file": (bad_zip, "disallowed.zip")}, content_type="multipart/form-data")
+        self.assertEqual(res.status_code, 400)
+        self.assertEqual(len(os.listdir(UPLOAD_FOLDER)), 0)
+        self.assertEqual(len(os.listdir(EXTRACT_FOLDER)), 0)
+
 
 if __name__ == "__main__":
     unittest.main()
-
