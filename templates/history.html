@@ -16,6 +16,8 @@
             --warning-bg: #fef3c7;
             --danger: #dc2626;
             --danger-bg: #fee2e2;
+            --retry: #0284c7;
+            --retry-bg: #e0f2fe;
             --text-main: #0f172a;
             --text-muted: #64748b;
             --border: #e2e8f0;
@@ -38,7 +40,7 @@
 
         .container {
             width: 100%;
-            max-width: 980px;
+            max-width: 1020px;
         }
 
         .header {
@@ -158,6 +160,62 @@
         .stat-ambiguous .number { color: #8b5cf6; }
         .stat-invalid .number { color: var(--danger); }
 
+        /* Retry Action Bar */
+        .retry-bar {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            background: #f8fafc;
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            padding: 12px 16px;
+            margin-bottom: 14px;
+            flex-wrap: wrap;
+            gap: 10px;
+        }
+
+        .btn-retry {
+            background-color: var(--primary);
+            color: #ffffff;
+            border: none;
+            border-radius: 6px;
+            padding: 8px 16px;
+            font-size: 0.88rem;
+            font-weight: 600;
+            cursor: pointer;
+            transition: background-color 0.2s;
+        }
+
+        .btn-retry:hover:not(:disabled) {
+            background-color: var(--primary-hover);
+        }
+
+        .btn-retry:disabled {
+            opacity: 0.6;
+            cursor: not-allowed;
+        }
+
+        .alert-box {
+            display: none;
+            padding: 12px 16px;
+            border-radius: 8px;
+            margin-bottom: 14px;
+            font-size: 0.88rem;
+            line-height: 1.4;
+        }
+
+        .alert-box-success {
+            background-color: #ecfdf5;
+            border: 1px solid #a7f3d0;
+            color: #065f46;
+        }
+
+        .alert-box-error {
+            background-color: #fef2f2;
+            border: 1px solid #fecaca;
+            color: #991b1b;
+        }
+
         /* Tables */
         .table-container {
             overflow-x: auto;
@@ -228,6 +286,11 @@
             color: #b91c1c;
         }
 
+        .badge-retry {
+            background-color: var(--retry-bg);
+            color: var(--retry);
+        }
+
         .mono {
             font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
             font-size: 0.84rem;
@@ -280,8 +343,8 @@
     <div class="safe-banner">
         <span style="font-size: 1.3rem;">🛡️</span>
         <div>
-            <strong>SQLITE PROCESSING HISTORY:</strong>
-            Only masked phone numbers and audit statuses are stored. Raw phone numbers and report image files are never stored in the database.
+            <strong>SAFE RETRY WORKFLOW:</strong>
+            Retries are simulated safely in test mode. Zero WhatsApp messages are dispatched. Only masked phone numbers and audit statuses are updated in the SQLite history.
         </div>
     </div>
 
@@ -367,27 +430,50 @@
             </div>
         </div>
 
+        <!-- Retry Action Bar -->
+        <div class="retry-bar">
+            <label style="display: flex; align-items: center; gap: 8px; font-size: 0.88rem; font-weight: 600; cursor: pointer;">
+                <input type="checkbox" id="selectAllFailed" style="cursor: pointer;">
+                <span>Select All Eligible Failed Records</span>
+            </label>
+            <button id="btnRetrySelected" class="btn-retry" type="button">
+                🔄 Retry Selected Records
+            </button>
+        </div>
+
+        <!-- Dynamic Retry Notification Box -->
+        <div id="retryAlert" class="alert-box"></div>
+
         <!-- Per-Student Records Table -->
         <h3>Student Records ({{ records|length }})</h3>
         <p style="margin-top: 4px; font-size: 0.85rem; color: var(--text-muted);">
-            Privacy protected: Phone numbers are strictly masked (***-***-XXXX).
+            Privacy protected: Phone numbers are strictly masked (***-***-XXXX). Select failed records above to queue a safe retry.
         </p>
 
         <div class="table-container" style="margin-top: 10px;">
             <table>
                 <thead>
                     <tr>
+                        <th style="width: 40px; text-align: center;">Select</th>
                         <th>#</th>
                         <th>Student USN</th>
                         <th>Parent Phone</th>
                         <th>Report Image</th>
                         <th>Status</th>
+                        <th style="text-align: center;">Retries</th>
                         <th>Details</th>
                     </tr>
                 </thead>
-                <tbody>
+                <tbody id="recordsTbody">
                     {% for r in records %}
-                    <tr>
+                    <tr id="row-{{ r.id }}">
+                        <td style="text-align: center;">
+                            <input type="checkbox"
+                                   class="record-checkbox"
+                                   value="{{ r.id }}"
+                                   data-status="{{ r.status }}"
+                                   {% if r.status == 'MATCHED' or r.status == 'RETRY_QUEUED' %}disabled title="Record cannot be retried"{% endif %}>
+                        </td>
                         <td>{{ loop.index }}</td>
                         <td class="mono"><strong>{{ r.usn }}</strong></td>
                         <td class="mono">{{ r.masked_phone }}</td>
@@ -398,18 +484,23 @@
                                 <span style="color: #94a3b8;">None</span>
                             {% endif %}
                         </td>
-                        <td>
+                        <td class="status-cell">
                             {% if r.status == 'MATCHED' %}
                                 <span class="badge badge-matched">MATCHED</span>
                             {% elif r.status == 'MISSING_REPORT' %}
                                 <span class="badge badge-missing">MISSING_REPORT</span>
                             {% elif r.status == 'AMBIGUOUS_IMAGE' %}
                                 <span class="badge badge-ambiguous">AMBIGUOUS_IMAGE</span>
+                            {% elif r.status == 'RETRY_QUEUED' %}
+                                <span class="badge badge-retry">RETRY_QUEUED</span>
                             {% else %}
                                 <span class="badge badge-invalid">{{ r.status }}</span>
                             {% endif %}
                         </td>
-                        <td style="color: #475569; font-size: 0.84rem;">{{ r.details }}</td>
+                        <td class="retry-count-cell" style="text-align: center;">
+                            <strong>{{ r.retry_count | default(0) }}</strong>
+                        </td>
+                        <td class="details-cell" style="color: #475569; font-size: 0.84rem;">{{ r.details }}</td>
                     </tr>
                     {% endfor %}
                 </tbody>
@@ -420,6 +511,127 @@
 
 </div>
 
+<script>
+    // ========================================================================
+    // SAFE RETRY FRONTEND LOGIC
+    // ========================================================================
+    const selectAllCheckbox = document.getElementById('selectAllFailed');
+    const btnRetrySelected = document.getElementById('btnRetrySelected');
+    const retryAlert = document.getElementById('retryAlert');
+    const recordCheckboxes = document.querySelectorAll('.record-checkbox');
+
+    // Toggle all eligible failed checkboxes
+    if (selectAllCheckbox) {
+        selectAllCheckbox.addEventListener('change', function() {
+            const isChecked = this.checked;
+            recordCheckboxes.forEach(cb => {
+                if (!cb.disabled) {
+                    cb.checked = isChecked;
+                }
+            });
+        });
+    }
+
+    // Submit selected records to /api/retry
+    if (btnRetrySelected) {
+        btnRetrySelected.addEventListener('click', async function() {
+            // Collect checked IDs
+            const selectedIds = [];
+            recordCheckboxes.forEach(cb => {
+                if (cb.checked && !cb.disabled) {
+                    selectedIds.push(parseInt(cb.value, 10));
+                }
+            });
+
+            if (selectedIds.length === 0) {
+                showAlert("Please select at least one eligible failed record to retry.", false);
+                return;
+            }
+
+            btnRetrySelected.disabled = true;
+            btnRetrySelected.textContent = "⏳ Queueing Retries...";
+            hideAlert();
+
+            try {
+                const response = await fetch('/api/retry', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ record_ids: selectedIds })
+                });
+
+                const data = await response.json();
+
+                if (!response.ok || !data.success) {
+                    showAlert(data.error || "Retry request failed.", false);
+                } else {
+                    // Update table rows dynamically
+                    if (data.retried && data.retried.length > 0) {
+                        data.retried.forEach(item => {
+                            const row = document.getElementById('row-' + item.id);
+                            if (row) {
+                                // Update status badge safely
+                                const statusCell = row.querySelector('.status-cell');
+                                if (statusCell) {
+                                    statusCell.innerHTML = '';
+                                    const badge = document.createElement('span');
+                                    badge.className = 'badge badge-retry';
+                                    badge.textContent = item.status;
+                                    statusCell.appendChild(badge);
+                                }
+
+                                // Update retry count
+                                const countCell = row.querySelector('.retry-count-cell');
+                                if (countCell) {
+                                    countCell.innerHTML = '';
+                                    const strong = document.createElement('strong');
+                                    strong.textContent = item.retry_count;
+                                    countCell.appendChild(strong);
+                                }
+
+                                // Update details text safely
+                                const detailsCell = row.querySelector('.details-cell');
+                                if (detailsCell) {
+                                    detailsCell.textContent = item.details;
+                                }
+
+                                // Disable checkbox to prevent duplicate retry
+                                const cb = row.querySelector('.record-checkbox');
+                                if (cb) {
+                                    cb.checked = false;
+                                    cb.disabled = true;
+                                    cb.title = "Record is already queued for retry";
+                                }
+                            }
+                        });
+                    }
+
+                    if (selectAllCheckbox) selectAllCheckbox.checked = false;
+
+                    const msg = `Successfully queued ${data.retried_count} record(s) for retry. (Skipped: ${data.skipped_count})`;
+                    showAlert(msg, true);
+                }
+            } catch (err) {
+                showAlert("Network error: Unable to reach the server to submit retries.", false);
+            } finally {
+                btnRetrySelected.disabled = false;
+                btnRetrySelected.textContent = "🔄 Retry Selected Records";
+            }
+        });
+    }
+
+    function showAlert(msg, isSuccess) {
+        if (!retryAlert) return;
+        retryAlert.textContent = msg;
+        retryAlert.className = 'alert-box ' + (isSuccess ? 'alert-box-success' : 'alert-box-error');
+        retryAlert.style.display = 'block';
+    }
+
+    function hideAlert() {
+        if (!retryAlert) return;
+        retryAlert.style.display = 'none';
+        retryAlert.textContent = '';
+    }
+</script>
+
 </body>
 </html>
-

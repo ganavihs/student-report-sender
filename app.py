@@ -93,9 +93,20 @@ def init_db():
                 report_file TEXT,
                 status TEXT NOT NULL,
                 details TEXT,
+                retry_count INTEGER DEFAULT 0,
+                last_retry_at TEXT,
                 FOREIGN KEY (batch_id) REFERENCES batches (batch_id) ON DELETE CASCADE
             )
         """)
+
+        # Migration check: Ensure retry_count and last_retry_at exist if table already existed
+        cursor.execute("PRAGMA table_info(student_records)")
+        existing_cols = {row["name"] for row in cursor.fetchall()}
+        if "retry_count" not in existing_cols:
+            cursor.execute("ALTER TABLE student_records ADD COLUMN retry_count INTEGER DEFAULT 0")
+        if "last_retry_at" not in existing_cols:
+            cursor.execute("ALTER TABLE student_records ADD COLUMN last_retry_at TEXT")
+
         conn.commit()
 
 
@@ -566,6 +577,120 @@ def api_history():
         cursor.execute("SELECT * FROM batches ORDER BY id DESC")
         batches = [dict(row) for row in cursor.fetchall()]
     return jsonify({"success": True, "batches": batches})
+
+
+@app.route("/api/retry", methods=["POST"])
+def retry_records():
+    """
+    Safely queues or simulates retrying eligible failed student records.
+
+    SAFEGUARDS:
+    1. Rejects duplicate retries if a record is already RETRY_QUEUED.
+    2. Rejects retrying MATCHED records (successful records do not need retry).
+    3. Strictly enforces SAFE_TEST_MODE: zero real WhatsApp messages are sent.
+    4. Tracks retry_count and last_retry_at timestamp per student record.
+    5. Uses parameterized SQL queries (? placeholders).
+    """
+    if not request.is_json:
+        return jsonify({"success": False, "error": "Request body must be valid JSON."}), 400
+
+    payload = request.get_json() or {}
+    record_ids = payload.get("record_ids", [])
+    batch_id = payload.get("batch_id", "")
+
+    # Support selecting all eligible failed records in a batch
+    if record_ids == "all" and batch_id:
+        with get_db_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                SELECT id FROM student_records
+                WHERE batch_id = ? AND status NOT IN ('MATCHED', 'RETRY_QUEUED')
+                """,
+                (batch_id,)
+            )
+            record_ids = [row["id"] for row in cursor.fetchall()]
+
+    if not record_ids or not isinstance(record_ids, list):
+        return jsonify({"success": False, "error": "No eligible record IDs provided for retry."}), 400
+
+    retried = []
+    skipped = []
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+
+        for rec_id in record_ids:
+            try:
+                rec_id_int = int(rec_id)
+            except (ValueError, TypeError):
+                skipped.append({"id": rec_id, "reason": "Invalid record ID."})
+                continue
+
+            cursor.execute("SELECT * FROM student_records WHERE id = ?", (rec_id_int,))
+            row = cursor.fetchone()
+
+            if not row:
+                skipped.append({"id": rec_id_int, "reason": "Record not found."})
+                continue
+
+            current_status = row["status"]
+            usn = row["usn"]
+            phone = row["masked_phone"]
+
+            # Safeguard 1: Do not retry already matched/successful records
+            if current_status == "MATCHED":
+                skipped.append({
+                    "id": rec_id_int,
+                    "usn": usn,
+                    "reason": "Record is already MATCHED and does not require retry."
+                })
+                continue
+
+            # Safeguard 2: Do not duplicate retry if already queued
+            if current_status == "RETRY_QUEUED":
+                skipped.append({
+                    "id": rec_id_int,
+                    "usn": usn,
+                    "reason": "Duplicate retry prevented: record is already queued for retry."
+                })
+                continue
+
+            # Eligible for safe retry simulation
+            current_retries = row["retry_count"] or 0
+            new_retries = current_retries + 1
+            new_status = "RETRY_QUEUED"
+            new_details = f"Retry #{new_retries} queued at {now_str}. (Safe mode active, zero WhatsApp messages sent)."
+
+            cursor.execute(
+                """
+                UPDATE student_records
+                SET status = ?, retry_count = ?, last_retry_at = ?, details = ?
+                WHERE id = ?
+                """,
+                (new_status, new_retries, now_str, new_details, rec_id_int)
+            )
+
+            retried.append({
+                "id": rec_id_int,
+                "usn": usn,
+                "masked_phone": phone,
+                "status": new_status,
+                "retry_count": new_retries,
+                "details": new_details
+            })
+
+        conn.commit()
+
+    return jsonify({
+        "success": True,
+        "message": f"Successfully queued {len(retried)} record(s) for retry.",
+        "retried_count": len(retried),
+        "skipped_count": len(skipped),
+        "retried": retried,
+        "skipped": skipped
+    }), 200
 
 
 @app.route("/api/status")

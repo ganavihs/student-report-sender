@@ -478,6 +478,105 @@ class TestReportSenderWorkflow(unittest.TestCase):
         self.assertEqual(len(api_data["batches"]), 1)
         self.assertEqual(api_data["batches"][0]["batch_id"], batch_id)
 
+    # ========================================================================
+    # 9. SAFE RETRY WORKFLOW & DUPLICATE SAFEGUARDS
+    # ========================================================================
+
+    def test_retry_eligible_failed_record(self):
+        """Eligible failed records can be queued for retry safely, updating retry_count and timestamp."""
+        # 1. Upload a batch with a missing image (MISSING_REPORT)
+        zip_buf = make_test_zip({
+            "ff.csv": "USN,Phone\nTEST001,+15550000001\n"
+            # No image uploaded for TEST001 -> status = MISSING_REPORT
+        })
+        upload_res = self.client.post("/upload", data={"file": (zip_buf, "test.zip")}, content_type="multipart/form-data")
+        self.assertEqual(upload_res.status_code, 200)
+
+        # Get the record ID from DB
+        with get_db_connection() as conn:
+            row = conn.execute("SELECT * FROM student_records WHERE usn = 'TEST001'").fetchone()
+            rec_id = row["id"]
+            self.assertEqual(row["status"], "MISSING_REPORT")
+            self.assertEqual(row["retry_count"], 0)
+
+        # 2. Queue retry via POST /api/retry
+        retry_res = self.client.post("/api/retry", json={"record_ids": [rec_id]})
+        self.assertEqual(retry_res.status_code, 200)
+        data = retry_res.get_json()
+        self.assertTrue(data["success"])
+        self.assertEqual(data["retried_count"], 1)
+        self.assertEqual(data["skipped_count"], 0)
+        self.assertEqual(data["retried"][0]["status"], "RETRY_QUEUED")
+        self.assertEqual(data["retried"][0]["retry_count"], 1)
+
+        # 3. Verify in database
+        with get_db_connection() as conn:
+            updated = conn.execute("SELECT * FROM student_records WHERE id = ?", (rec_id,)).fetchone()
+            self.assertEqual(updated["status"], "RETRY_QUEUED")
+            self.assertEqual(updated["retry_count"], 1)
+            self.assertIsNotNone(updated["last_retry_at"])
+            self.assertIn("Retry #1 queued", updated["details"])
+
+    def test_safeguards_prevent_duplicate_and_matched_retries(self):
+        """Safeguards prevent duplicate retries on already queued records and reject retrying matched records."""
+        # Upload batch with 1 matched and 1 missing image
+        zip_buf = make_test_zip({
+            "ff.csv": "USN,Phone\nTEST001,+15550000001\nTEST002,+15550000002\n",
+            "TEST001.jpg": b"img"
+        })
+        self.client.post("/upload", data={"file": (zip_buf, "test.zip")}, content_type="multipart/form-data")
+
+        with get_db_connection() as conn:
+            matched_row = conn.execute("SELECT * FROM student_records WHERE usn = 'TEST001'").fetchone()
+            failed_row = conn.execute("SELECT * FROM student_records WHERE usn = 'TEST002'").fetchone()
+            matched_id = matched_row["id"]
+            failed_id = failed_row["id"]
+
+        # Safeguard A: Cannot retry a MATCHED record
+        res_matched = self.client.post("/api/retry", json={"record_ids": [matched_id]})
+        self.assertEqual(res_matched.status_code, 200)
+        data_matched = res_matched.get_json()
+        self.assertEqual(data_matched["retried_count"], 0)
+        self.assertEqual(data_matched["skipped_count"], 1)
+        self.assertIn("already MATCHED", data_matched["skipped"][0]["reason"])
+
+        # Queue the failed record first time -> success
+        res_first = self.client.post("/api/retry", json={"record_ids": [failed_id]})
+        self.assertEqual(res_first.get_json()["retried_count"], 1)
+
+        # Safeguard B: Duplicate retry on already RETRY_QUEUED record must be blocked
+        res_dup = self.client.post("/api/retry", json={"record_ids": [failed_id]})
+        self.assertEqual(res_dup.status_code, 200)
+        data_dup = res_dup.get_json()
+        self.assertEqual(data_dup["retried_count"], 0)
+        self.assertEqual(data_dup["skipped_count"], 1)
+        self.assertIn("already queued", data_dup["skipped"][0]["reason"])
+
+    def test_retry_all_failed_in_batch(self):
+        """Setting record_ids='all' with batch_id retries all eligible failed records at once."""
+        zip_buf = make_test_zip({
+            "ff.csv": "USN,Phone\nTEST001,+15550000001\nTEST002,+15550000002\nTEST003,invalid_phone\n",
+            "TEST001.jpg": b"img"
+        })
+        upload_res = self.client.post("/upload", data={"file": (zip_buf, "test.zip")}, content_type="multipart/form-data")
+        batch_id = upload_res.get_json()["batch_id"]
+
+        res_all = self.client.post("/api/retry", json={"record_ids": "all", "batch_id": batch_id})
+        self.assertEqual(res_all.status_code, 200)
+        data = res_all.get_json()
+        # TEST002 (missing image) and TEST003 (invalid phone) are retried; TEST001 is matched so untouched
+        self.assertEqual(data["retried_count"], 2)
+
+    def test_retry_request_validation(self):
+        """Invalid requests (non-JSON or empty IDs) must be rejected with HTTP 400."""
+        # Non-JSON
+        res1 = self.client.post("/api/retry", data="not json", content_type="text/plain")
+        self.assertEqual(res1.status_code, 400)
+
+        # Empty IDs
+        res2 = self.client.post("/api/retry", json={"record_ids": []})
+        self.assertEqual(res2.status_code, 400)
+
 
 if __name__ == "__main__":
     unittest.main()
