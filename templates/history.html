@@ -1,0 +1,425 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Processing History - Student Report Sender</title>
+    <style>
+        :root {
+            --bg-color: #f1f5f9;
+            --card-bg: #ffffff;
+            --primary: #2563eb;
+            --primary-hover: #1d4ed8;
+            --success: #16a34a;
+            --success-bg: #dcfce7;
+            --warning: #d97706;
+            --warning-bg: #fef3c7;
+            --danger: #dc2626;
+            --danger-bg: #fee2e2;
+            --text-main: #0f172a;
+            --text-muted: #64748b;
+            --border: #e2e8f0;
+        }
+
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        }
+
+        body {
+            background-color: var(--bg-color);
+            color: var(--text-main);
+            padding: 30px 16px;
+            display: flex;
+            justify-content: center;
+        }
+
+        .container {
+            width: 100%;
+            max-width: 980px;
+        }
+
+        .header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 24px;
+        }
+
+        .header h1 {
+            font-size: 1.55rem;
+            color: var(--primary);
+        }
+
+        .nav-links {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+        }
+
+        .btn-link {
+            color: var(--primary);
+            text-decoration: none;
+            font-size: 0.88rem;
+            font-weight: 600;
+            padding: 6px 12px;
+            border-radius: 6px;
+            border: 1px solid var(--border);
+            background: #ffffff;
+            transition: all 0.2s;
+        }
+
+        .btn-link:hover {
+            background: #f8fafc;
+            border-color: var(--primary);
+        }
+
+        .badge-safe {
+            background-color: #eff6ff;
+            color: #1e40af;
+            border: 1px solid #bfdbfe;
+            padding: 5px 12px;
+            border-radius: 9999px;
+            font-size: 0.8rem;
+            font-weight: 600;
+        }
+
+        .safe-banner {
+            background-color: #eff6ff;
+            border: 1px solid #bfdbfe;
+            border-left: 5px solid var(--primary);
+            color: #1e40af;
+            padding: 14px 18px;
+            border-radius: 8px;
+            margin-bottom: 24px;
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            font-size: 0.92rem;
+            line-height: 1.4;
+        }
+
+        .card {
+            background: var(--card-bg);
+            border-radius: 12px;
+            padding: 24px;
+            box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.05);
+            margin-bottom: 24px;
+            border: 1px solid var(--border);
+        }
+
+        .card h2 {
+            font-size: 1.25rem;
+            margin-bottom: 12px;
+        }
+
+        .card p {
+            color: var(--text-muted);
+            font-size: 0.92rem;
+            margin-bottom: 16px;
+            line-height: 1.5;
+        }
+
+        /* Summary Metric Cards */
+        .stats-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+            gap: 12px;
+            margin-bottom: 20px;
+        }
+
+        .stat-card {
+            padding: 14px;
+            border-radius: 8px;
+            text-align: center;
+            border: 1px solid var(--border);
+            background: #ffffff;
+        }
+
+        .stat-card .number {
+            font-size: 1.55rem;
+            font-weight: 700;
+            margin-bottom: 4px;
+        }
+
+        .stat-card .label {
+            font-size: 0.76rem;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+            color: var(--text-muted);
+            font-weight: 600;
+        }
+
+        .stat-total .number { color: var(--primary); }
+        .stat-matched .number { color: var(--success); }
+        .stat-missing .number { color: var(--warning); }
+        .stat-ambiguous .number { color: #8b5cf6; }
+        .stat-invalid .number { color: var(--danger); }
+
+        /* Tables */
+        .table-container {
+            overflow-x: auto;
+            border: 1px solid var(--border);
+            border-radius: 8px;
+        }
+
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 0.88rem;
+            text-align: left;
+        }
+
+        th {
+            background-color: #f8fafc;
+            padding: 12px 14px;
+            font-weight: 600;
+            color: #334155;
+            border-bottom: 1px solid var(--border);
+        }
+
+        td {
+            padding: 12px 14px;
+            border-bottom: 1px solid var(--border);
+            vertical-align: middle;
+        }
+
+        tr:last-child td {
+            border-bottom: none;
+        }
+
+        tr:hover {
+            background-color: #f8fafc;
+        }
+
+        tr.selected-row {
+            background-color: #eff6ff;
+        }
+
+        /* Status Badges */
+        .badge {
+            display: inline-block;
+            padding: 3px 9px;
+            border-radius: 9999px;
+            font-size: 0.74rem;
+            font-weight: 700;
+            letter-spacing: 0.03em;
+        }
+
+        .badge-matched {
+            background-color: var(--success-bg);
+            color: #15803d;
+        }
+
+        .badge-missing {
+            background-color: var(--warning-bg);
+            color: #b45309;
+        }
+
+        .badge-ambiguous {
+            background-color: #f3e8ff;
+            color: #6b21a8;
+        }
+
+        .badge-invalid {
+            background-color: var(--danger-bg);
+            color: #b91c1c;
+        }
+
+        .mono {
+            font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+            font-size: 0.84rem;
+        }
+
+        .empty-state {
+            text-align: center;
+            padding: 48px 24px;
+            color: var(--text-muted);
+        }
+
+        .empty-state h3 {
+            font-size: 1.15rem;
+            margin-bottom: 8px;
+            color: var(--text-main);
+        }
+
+        .btn-action {
+            display: inline-block;
+            padding: 5px 10px;
+            background: #ffffff;
+            border: 1px solid var(--border);
+            border-radius: 4px;
+            color: var(--primary);
+            text-decoration: none;
+            font-weight: 600;
+            font-size: 0.78rem;
+        }
+
+        .btn-action:hover {
+            border-color: var(--primary);
+            background: #eff6ff;
+        }
+    </style>
+</head>
+<body>
+
+<div class="container">
+
+    <!-- Header -->
+    <header class="header">
+        <h1>Student Report Sender</h1>
+        <div class="nav-links">
+            <a href="/" class="btn-link">⬅️ Back to Upload</a>
+            <span class="badge-safe">🛡️ Safe Test Mode: Active</span>
+        </div>
+    </header>
+
+    <!-- Safe-Mode Banner -->
+    <div class="safe-banner">
+        <span style="font-size: 1.3rem;">🛡️</span>
+        <div>
+            <strong>SQLITE PROCESSING HISTORY:</strong>
+            Only masked phone numbers and audit statuses are stored. Raw phone numbers and report image files are never stored in the database.
+        </div>
+    </div>
+
+    <!-- Batches Overview Section -->
+    <section class="card">
+        <h2>Past Upload Batches ({{ batches|length }})</h2>
+        <p>Review previously processed ZIP archives and summary statistics stored in the local SQLite database.</p>
+
+        {% if batches %}
+        <div class="table-container">
+            <table>
+                <thead>
+                    <tr>
+                        <th>Batch Identifier</th>
+                        <th>Uploaded Timestamp</th>
+                        <th>Total</th>
+                        <th>Matched</th>
+                        <th>Missing</th>
+                        <th>Ambiguous</th>
+                        <th>Invalid</th>
+                        <th>Action</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for b in batches %}
+                    <tr class="{% if selected_batch and selected_batch.batch_id == b.batch_id %}selected-row{% endif %}">
+                        <td class="mono"><strong>{{ b.batch_id }}</strong></td>
+                        <td style="color: #475569;">{{ b.timestamp }}</td>
+                        <td><strong>{{ b.total_count }}</strong></td>
+                        <td><span class="badge badge-matched">{{ b.matched_count }}</span></td>
+                        <td><span class="badge badge-missing">{{ b.missing_count }}</span></td>
+                        <td><span class="badge badge-ambiguous">{{ b.ambiguous_count }}</span></td>
+                        <td><span class="badge badge-invalid">{{ b.invalid_count }}</span></td>
+                        <td>
+                            <a href="/history?batch_id={{ b.batch_id }}" class="btn-action">
+                                View Records
+                            </a>
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% else %}
+        <div class="empty-state">
+            <h3>No upload history found</h3>
+            <p>You have not uploaded any report ZIP archives yet.</p>
+            <a href="/" class="btn-link" style="display: inline-block; margin-top: 12px;">Go to Upload Page</a>
+        </div>
+        {% endif %}
+    </section>
+
+    <!-- Selected Batch Details Section -->
+    {% if selected_batch %}
+    <section class="card">
+        <h2>Batch Details: <span class="mono" style="color: var(--primary);">{{ selected_batch.batch_id }}</span></h2>
+        <p>
+            Uploaded on <strong>{{ selected_batch.timestamp }}</strong> |
+            CSV Location: <code class="mono">{{ selected_batch.csv_path }}</code>
+        </p>
+
+        <!-- Summary Metric Cards -->
+        <div class="stats-grid">
+            <div class="stat-card stat-total">
+                <div class="number">{{ selected_batch.total_count }}</div>
+                <div class="label">Total Students</div>
+            </div>
+            <div class="stat-card stat-matched">
+                <div class="number">{{ selected_batch.matched_count }}</div>
+                <div class="label">Matched</div>
+            </div>
+            <div class="stat-card stat-missing">
+                <div class="number">{{ selected_batch.missing_count }}</div>
+                <div class="label">Missing Image</div>
+            </div>
+            <div class="stat-card stat-ambiguous">
+                <div class="number">{{ selected_batch.ambiguous_count }}</div>
+                <div class="label">Ambiguous Image</div>
+            </div>
+            <div class="stat-card stat-invalid">
+                <div class="number">{{ selected_batch.invalid_count }}</div>
+                <div class="label">Invalid Row</div>
+            </div>
+        </div>
+
+        <!-- Per-Student Records Table -->
+        <h3>Student Records ({{ records|length }})</h3>
+        <p style="margin-top: 4px; font-size: 0.85rem; color: var(--text-muted);">
+            Privacy protected: Phone numbers are strictly masked (***-***-XXXX).
+        </p>
+
+        <div class="table-container" style="margin-top: 10px;">
+            <table>
+                <thead>
+                    <tr>
+                        <th>#</th>
+                        <th>Student USN</th>
+                        <th>Parent Phone</th>
+                        <th>Report Image</th>
+                        <th>Status</th>
+                        <th>Details</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for r in records %}
+                    <tr>
+                        <td>{{ loop.index }}</td>
+                        <td class="mono"><strong>{{ r.usn }}</strong></td>
+                        <td class="mono">{{ r.masked_phone }}</td>
+                        <td class="mono">
+                            {% if r.report_file %}
+                                {{ r.report_file }}
+                            {% else %}
+                                <span style="color: #94a3b8;">None</span>
+                            {% endif %}
+                        </td>
+                        <td>
+                            {% if r.status == 'MATCHED' %}
+                                <span class="badge badge-matched">MATCHED</span>
+                            {% elif r.status == 'MISSING_REPORT' %}
+                                <span class="badge badge-missing">MISSING_REPORT</span>
+                            {% elif r.status == 'AMBIGUOUS_IMAGE' %}
+                                <span class="badge badge-ambiguous">AMBIGUOUS_IMAGE</span>
+                            {% else %}
+                                <span class="badge badge-invalid">{{ r.status }}</span>
+                            {% endif %}
+                        </td>
+                        <td style="color: #475569; font-size: 0.84rem;">{{ r.details }}</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </section>
+    {% endif %}
+
+</div>
+
+</body>
+</html>
+

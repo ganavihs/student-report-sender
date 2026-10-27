@@ -2,6 +2,7 @@ import os
 import re
 import uuid
 import shutil
+import sqlite3
 import zipfile
 from datetime import datetime
 import pandas as pd
@@ -28,6 +29,8 @@ app.config["SAFE_TEST_MODE"] = True
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 UPLOAD_FOLDER = os.path.join(BASE_DIR, "uploads")
 EXTRACT_FOLDER = os.path.join(BASE_DIR, "extracted_reports")
+DATABASE_PATH = os.path.join(BASE_DIR, "reports.db")
+app.config["DATABASE_PATH"] = DATABASE_PATH
 
 # Ensure required storage folders exist at startup to prevent FileNotFoundError
 os.makedirs(UPLOAD_FOLDER, exist_ok=True)
@@ -38,6 +41,120 @@ ALLOWED_IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png"}
 ALLOWED_INNER_EXTENSIONS = {".csv"} | ALLOWED_IMAGE_EXTENSIONS
 MAX_ZIP_ENTRIES = 200                         # Prevents inode exhaustion / huge loop attacks
 MAX_UNCOMPRESSED_SIZE = 50 * 1024 * 1024     # 50 MB limit to defend against ZIP bombs
+
+
+# ============================================================================
+# DATABASE SETUP & MANAGEMENT (SQLITE)
+# ============================================================================
+
+def get_db_connection():
+    """
+    Returns an open SQLite database connection with row_factory enabled.
+    WHY: row_factory allows accessing columns both by index and by column name.
+    """
+    db_path = app.config.get("DATABASE_PATH", DATABASE_PATH)
+    conn = sqlite3.connect(db_path)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def init_db():
+    """
+    Initializes database tables if they do not already exist.
+    WHY: Automatically creates schema on app startup without requiring manual SQL commands.
+    """
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+
+        # 1. Batches table: Records each upload session and summary metrics
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS batches (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                batch_id TEXT UNIQUE NOT NULL,
+                timestamp TEXT NOT NULL,
+                csv_path TEXT,
+                total_count INTEGER DEFAULT 0,
+                matched_count INTEGER DEFAULT 0,
+                missing_count INTEGER DEFAULT 0,
+                ambiguous_count INTEGER DEFAULT 0,
+                invalid_count INTEGER DEFAULT 0
+            )
+        """)
+
+        # 2. Student records table: Stores per-record USN and processing status.
+        # PRIVACY REQUIREMENT: Raw phone numbers and report image binary contents
+        # are NEVER stored. Only masked phone numbers (***-***-1234) and relative file names.
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS student_records (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                batch_id TEXT NOT NULL,
+                usn TEXT NOT NULL,
+                masked_phone TEXT,
+                report_file TEXT,
+                status TEXT NOT NULL,
+                details TEXT,
+                FOREIGN KEY (batch_id) REFERENCES batches (batch_id) ON DELETE CASCADE
+            )
+        """)
+        conn.commit()
+
+
+def save_batch_history(batch_id: str, csv_path: str, summary: dict, students: list):
+    """
+    Persists batch summary and per-student processing results to SQLite.
+    WHY: Uses parameterized queries (? placeholders) to guarantee immunity against SQL injection.
+    """
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+
+        # Insert batch summary
+        cursor.execute(
+            """
+            INSERT INTO batches (
+                batch_id, timestamp, csv_path, total_count,
+                matched_count, missing_count, ambiguous_count, invalid_count
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                batch_id,
+                now_str,
+                csv_path or "N/A",
+                summary.get("total", 0),
+                summary.get("matched", 0),
+                summary.get("missing", 0),
+                summary.get("ambiguous", 0),
+                summary.get("invalid", 0)
+            )
+        )
+
+        # Insert per-student records (strictly masked phone numbers, NO raw phone, NO binary images)
+        records_to_insert = [
+            (
+                batch_id,
+                s.get("usn", "UNKNOWN"),
+                s.get("masked_phone", "N/A"),
+                s.get("report_file"),
+                s.get("status", "UNKNOWN"),
+                s.get("details", "")
+            )
+            for s in students
+        ]
+
+        cursor.executemany(
+            """
+            INSERT INTO student_records (
+                batch_id, usn, masked_phone, report_file, status, details
+            ) VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            records_to_insert
+        )
+        conn.commit()
+
+
+# Initialize database automatically on startup
+init_db()
 
 
 # ============================================================================
@@ -396,6 +513,61 @@ def index():
     return render_template("index.html")
 
 
+@app.route("/history")
+def history():
+    """
+    Renders the batch processing history dashboard.
+    Enables staff to view past batches and inspect their per-student records.
+    """
+    selected_batch_id = request.args.get("batch_id", "").strip()
+
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+
+        # Fetch all previous batches, newest first
+        cursor.execute("SELECT * FROM batches ORDER BY id DESC")
+        batches = [dict(row) for row in cursor.fetchall()]
+
+        selected_batch = None
+        records = []
+
+        if selected_batch_id:
+            cursor.execute("SELECT * FROM batches WHERE batch_id = ?", (selected_batch_id,))
+            batch_row = cursor.fetchone()
+            if batch_row:
+                selected_batch = dict(batch_row)
+                cursor.execute(
+                    "SELECT * FROM student_records WHERE batch_id = ? ORDER BY id ASC",
+                    (selected_batch_id,)
+                )
+                records = [dict(r) for r in cursor.fetchall()]
+        elif batches:
+            # Default to showing the most recent batch
+            selected_batch = batches[0]
+            cursor.execute(
+                "SELECT * FROM student_records WHERE batch_id = ? ORDER BY id ASC",
+                (selected_batch["batch_id"],)
+            )
+            records = [dict(r) for r in cursor.fetchall()]
+
+    return render_template(
+        "history.html",
+        batches=batches,
+        selected_batch=selected_batch,
+        records=records
+    )
+
+
+@app.route("/api/history")
+def api_history():
+    """API endpoint returning batch history in JSON format."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM batches ORDER BY id DESC")
+        batches = [dict(row) for row in cursor.fetchall()]
+    return jsonify({"success": True, "batches": batches})
+
+
 @app.route("/api/status")
 def status():
     """Health check endpoint to verify backend operational state."""
@@ -411,7 +583,8 @@ def upload_file():
     """
     Handles ZIP upload, enforces multi-layer security validations,
     safely extracts contents with real-time decompressed size limits,
-    and matches CSV student entries with their corresponding report images.
+    matches CSV student entries with their corresponding report images,
+    and persists batch history and records into SQLite.
     Guarantees full file cleanup on any validation or extraction failure.
     """
     saved_zip_path = None
@@ -471,7 +644,6 @@ def upload_file():
 
             for member in entries:
                 # Symlink defense: Block symbolic links (prevents symlink-based Zip Slip)
-                # In ZIP metadata, Unix file mode 0o120000 denotes a symbolic link
                 if (member.external_attr >> 16) & 0o120000 == 0o120000:
                     raise ValueError(f"Security error: symbolic links are forbidden in ZIP archive ('{member.filename}').")
 
@@ -499,7 +671,6 @@ def upload_file():
                 raise ValueError("Required file 'ff.csv' was not found inside the ZIP archive.")
 
             # 12. Safe streaming extraction with REAL-TIME decompressed byte counting
-            # WHY: Prevents zip bombs with forged/spoofed uncompressed size headers
             total_extracted_bytes = 0
 
             for member in entries:
@@ -541,7 +712,10 @@ def upload_file():
         # 14. Validate CSV and match USNs to report images
         summary, students = validate_and_match_reports(target_extract_dir, detected_csv_path)
 
-        # 15. Return structured JSON with summary statistics and per-student details
+        # 15. Persist processing history to SQLite database (parameterized queries)
+        save_batch_history(batch_folder_name, detected_csv_path, summary, students)
+
+        # 16. Return structured JSON with summary statistics and per-student details
         return jsonify({
             "success": True,
             "message": "Archive uploaded, validated, and reports matched successfully.",

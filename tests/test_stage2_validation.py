@@ -23,7 +23,7 @@ PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
-from app import app, is_safe_path, safe_dispatch_whatsapp, UPLOAD_FOLDER, EXTRACT_FOLDER
+from app import app, is_safe_path, safe_dispatch_whatsapp, get_db_connection, UPLOAD_FOLDER, EXTRACT_FOLDER
 
 
 def make_test_zip(file_dict):
@@ -48,7 +48,7 @@ class TestReportSenderWorkflow(unittest.TestCase):
         self._clear_test_folders()
 
     def _clear_test_folders(self):
-        """Helper to ensure upload and extraction directories are kept clean."""
+        """Helper to ensure upload, extraction, and database tables are kept clean."""
         for folder in [UPLOAD_FOLDER, EXTRACT_FOLDER]:
             if os.path.exists(folder):
                 for item in os.listdir(folder):
@@ -60,6 +60,13 @@ class TestReportSenderWorkflow(unittest.TestCase):
                             os.remove(p)
                         except OSError:
                             pass
+        try:
+            with get_db_connection() as conn:
+                conn.execute("DELETE FROM student_records")
+                conn.execute("DELETE FROM batches")
+                conn.commit()
+        except Exception:
+            pass
 
     # ========================================================================
     # 1. CSV HEADER NORMALIZATION & AMBIGUITY REJECTION
@@ -379,6 +386,97 @@ class TestReportSenderWorkflow(unittest.TestCase):
         self.assertEqual(res.status_code, 400)
         self.assertEqual(len(os.listdir(UPLOAD_FOLDER)), 0)
         self.assertEqual(len(os.listdir(EXTRACT_FOLDER)), 0)
+
+    # ========================================================================
+    # 8. SQLITE PROCESSING HISTORY & PRIVACY ASSURANCE
+    # ========================================================================
+
+    def test_sqlite_batch_and_student_records_saved(self):
+        """Uploading a batch must persist summary metrics and student records into SQLite."""
+        zip_buf = make_test_zip({
+            "ff.csv": "USN,Phone\nTEST001,+15550000001\nTEST002,+15550000002\n",
+            "TEST001.jpg": b"img_1"
+        })
+        res = self.client.post("/upload", data={"file": (zip_buf, "test.zip")}, content_type="multipart/form-data")
+        self.assertEqual(res.status_code, 200)
+        batch_id = res.get_json()["batch_id"]
+
+        with get_db_connection() as conn:
+            # Verify batch was saved
+            b_row = conn.execute("SELECT * FROM batches WHERE batch_id = ?", (batch_id,)).fetchone()
+            self.assertIsNotNone(b_row)
+            self.assertEqual(b_row["total_count"], 2)
+            self.assertEqual(b_row["matched_count"], 1)
+            self.assertEqual(b_row["missing_count"], 1)
+
+            # Verify student records were saved
+            s_rows = conn.execute("SELECT * FROM student_records WHERE batch_id = ? ORDER BY usn ASC", (batch_id,)).fetchall()
+            self.assertEqual(len(s_rows), 2)
+            self.assertEqual(s_rows[0]["usn"], "TEST001")
+            self.assertEqual(s_rows[0]["status"], "MATCHED")
+            self.assertEqual(s_rows[1]["usn"], "TEST002")
+            self.assertEqual(s_rows[1]["status"], "MISSING_REPORT")
+
+    def test_sqlite_privacy_never_stores_raw_phones_or_images(self):
+        """Privacy test: Raw phone numbers (+1555...) and image bytes must NEVER be stored in SQLite."""
+        raw_phone = "+15550000001"
+        zip_buf = make_test_zip({
+            "ff.csv": f"USN,Phone\nTEST001,{raw_phone}\n",
+            "TEST001.jpg": b"unique_binary_data_header_bytes"
+        })
+        res = self.client.post("/upload", data={"file": (zip_buf, "test.zip")}, content_type="multipart/form-data")
+        self.assertEqual(res.status_code, 200)
+
+        with get_db_connection() as conn:
+            cursor = conn.cursor()
+            # Inspect every value in student_records
+            rows = cursor.execute("SELECT * FROM student_records").fetchall()
+            self.assertTrue(len(rows) > 0)
+
+            for row in rows:
+                row_dict = dict(row)
+                # Confirm raw unmasked phone is NOT stored in any field
+                for key, val in row_dict.items():
+                    val_str = str(val) if val is not None else ""
+                    self.assertNotIn(raw_phone, val_str, f"Privacy violation: raw phone found in column '{key}'")
+                    self.assertNotIn("unique_binary_data", val_str, "Privacy violation: image binary found in DB")
+
+                # Confirm masked phone IS stored
+                self.assertEqual(row_dict["masked_phone"], "***-***-0001")
+
+    def test_history_web_and_api_endpoints(self):
+        """GET /history and GET /api/history must return HTTP 200 and display recorded batches."""
+        # 1. Empty state
+        res_empty = self.client.get("/history")
+        self.assertEqual(res_empty.status_code, 200)
+        self.assertIn(b"No upload history found", res_empty.data)
+
+        # 2. Upload a test batch
+        zip_buf = make_test_zip({
+            "ff.csv": "USN,Phone\nTEST001,+15550000001\n",
+            "TEST001.jpg": b"fake"
+        })
+        upload_res = self.client.post("/upload", data={"file": (zip_buf, "test.zip")}, content_type="multipart/form-data")
+        batch_id = upload_res.get_json()["batch_id"]
+
+        # 3. Test HTML history page with batch
+        res_history = self.client.get("/history")
+        self.assertEqual(res_history.status_code, 200)
+        self.assertIn(batch_id.encode("utf-8"), res_history.data)
+        self.assertIn(b"TEST001", res_history.data)
+
+        # 4. Test history page with specific batch_id query parameter
+        res_batch_detail = self.client.get(f"/history?batch_id={batch_id}")
+        self.assertEqual(res_batch_detail.status_code, 200)
+        self.assertIn(batch_id.encode("utf-8"), res_batch_detail.data)
+
+        # 5. Test JSON API endpoint
+        res_api = self.client.get("/api/history")
+        self.assertEqual(res_api.status_code, 200)
+        api_data = res_api.get_json()
+        self.assertTrue(api_data["success"])
+        self.assertEqual(len(api_data["batches"]), 1)
+        self.assertEqual(api_data["batches"][0]["batch_id"], batch_id)
 
 
 if __name__ == "__main__":
