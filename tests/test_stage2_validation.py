@@ -577,6 +577,89 @@ class TestReportSenderWorkflow(unittest.TestCase):
         res2 = self.client.post("/api/retry", json={"record_ids": []})
         self.assertEqual(res2.status_code, 400)
 
+    # ========================================================================
+    # 10. PREVIEW & CONFIRM DISPATCH WORKFLOW & DUPLICATE SEND SAFEGUARDS
+    # ========================================================================
+
+    def test_send_preview_filters_eligible_and_ineligible(self):
+        """Preview endpoint groups records into eligible and ineligible with sample messages."""
+        zip_buf = make_test_zip({
+            "ff.csv": "USN,Phone\nTEST001,+15550000001\nTEST002,+15550000002\n",
+            "TEST001.jpg": b"report_1"
+            # TEST002 has no image -> MISSING_REPORT
+        })
+        up_res = self.client.post("/upload", data={"file": (zip_buf, "test.zip")}, content_type="multipart/form-data")
+        batch_id = up_res.get_json()["batch_id"]
+
+        preview_res = self.client.post("/api/send/preview", json={"batch_id": batch_id})
+        self.assertEqual(preview_res.status_code, 200)
+        data = preview_res.get_json()
+
+        self.assertTrue(data["success"])
+        self.assertTrue(data["safe_mode"])
+        self.assertEqual(data["eligible_count"], 1)
+        self.assertEqual(data["ineligible_count"], 1)
+
+        # Check eligible record preview
+        el = data["eligible_records"][0]
+        self.assertEqual(el["usn"], "TEST001")
+        self.assertEqual(el["masked_phone"], "***-***-0001")
+        self.assertIn("TEST001.jpg", el["report_file"])
+        self.assertIn("TEST001", el["preview_message"])
+
+        # Check ineligible record reason
+        inel = data["ineligible_records"][0]
+        self.assertEqual(inel["usn"], "TEST002")
+        self.assertIn("Ineligible status", inel["reason"])
+
+    def test_send_confirm_simulates_and_prevents_duplicate_sends(self):
+        """Confirming dispatch marks records SENT_SIMULATED and blocks subsequent duplicate sends."""
+        zip_buf = make_test_zip({
+            "ff.csv": "USN,Phone\nTEST001,+15550000001\n",
+            "TEST001.jpg": b"img"
+        })
+        up_res = self.client.post("/upload", data={"file": (zip_buf, "test.zip")}, content_type="multipart/form-data")
+        batch_id = up_res.get_json()["batch_id"]
+
+        # First confirm -> should dispatch 1 report in simulation mode
+        confirm_res1 = self.client.post("/api/send/confirm", json={"batch_id": batch_id})
+        self.assertEqual(confirm_res1.status_code, 200)
+        data1 = confirm_res1.get_json()
+        self.assertEqual(data1["dispatched_count"], 1)
+        self.assertEqual(data1["skipped_count"], 0)
+        self.assertEqual(data1["dispatched"][0]["status"], "SENT_SIMULATED")
+        self.assertTrue(data1["dispatched"][0]["simulated"])
+
+        # Verify database record status and sent_at timestamp
+        with get_db_connection() as conn:
+            row = conn.execute("SELECT * FROM student_records WHERE usn = 'TEST001'").fetchone()
+            self.assertEqual(row["status"], "SENT_SIMULATED")
+            self.assertIsNotNone(row["sent_at"])
+
+        # Second confirm -> Safeguard against duplicate sends must trigger
+        confirm_res2 = self.client.post("/api/send/confirm", json={"batch_id": batch_id})
+        self.assertEqual(confirm_res2.status_code, 200)
+        data2 = confirm_res2.get_json()
+        self.assertEqual(data2["dispatched_count"], 0)
+        self.assertEqual(data2["skipped_count"], 1)
+        self.assertIn("Duplicate send blocked", data2["skipped"][0]["reason"])
+
+    def test_send_confirm_rejects_ineligible_records(self):
+        """Records with missing report images cannot be sent and are skipped."""
+        zip_buf = make_test_zip({
+            "ff.csv": "USN,Phone\nTEST001,+15550000001\n"
+            # Missing image
+        })
+        up_res = self.client.post("/upload", data={"file": (zip_buf, "test.zip")}, content_type="multipart/form-data")
+        batch_id = up_res.get_json()["batch_id"]
+
+        confirm_res = self.client.post("/api/send/confirm", json={"batch_id": batch_id})
+        self.assertEqual(confirm_res.status_code, 200)
+        data = confirm_res.get_json()
+        self.assertEqual(data["dispatched_count"], 0)
+        self.assertEqual(data["skipped_count"], 1)
+        self.assertIn("is ineligible with status", data["skipped"][0]["reason"])
+
 
 if __name__ == "__main__":
     unittest.main()

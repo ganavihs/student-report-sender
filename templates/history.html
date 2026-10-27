@@ -18,6 +18,8 @@
             --danger-bg: #fee2e2;
             --retry: #0284c7;
             --retry-bg: #e0f2fe;
+            --sent: #047857;
+            --sent-bg: #d1fae5;
             --text-main: #0f172a;
             --text-muted: #64748b;
             --border: #e2e8f0;
@@ -71,6 +73,7 @@
             border: 1px solid var(--border);
             background: #ffffff;
             transition: all 0.2s;
+            cursor: pointer;
         }
 
         .btn-link:hover {
@@ -160,8 +163,8 @@
         .stat-ambiguous .number { color: #8b5cf6; }
         .stat-invalid .number { color: var(--danger); }
 
-        /* Retry Action Bar */
-        .retry-bar {
+        /* Action Bar */
+        .action-bar {
             display: flex;
             align-items: center;
             justify-content: space-between;
@@ -191,6 +194,27 @@
         }
 
         .btn-retry:disabled {
+            opacity: 0.6;
+            cursor: not-allowed;
+        }
+
+        .btn-dispatch {
+            background-color: #059669;
+            color: #ffffff;
+            border: none;
+            border-radius: 6px;
+            padding: 8px 16px;
+            font-size: 0.88rem;
+            font-weight: 600;
+            cursor: pointer;
+            transition: background-color 0.2s;
+        }
+
+        .btn-dispatch:hover:not(:disabled) {
+            background-color: #047857;
+        }
+
+        .btn-dispatch:disabled {
             opacity: 0.6;
             cursor: not-allowed;
         }
@@ -291,6 +315,11 @@
             color: var(--retry);
         }
 
+        .badge-sent {
+            background-color: var(--sent-bg);
+            color: var(--sent);
+        }
+
         .mono {
             font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
             font-size: 0.84rem;
@@ -324,6 +353,39 @@
             border-color: var(--primary);
             background: #eff6ff;
         }
+
+        /* Modal Overlay */
+        .modal-overlay {
+            display: none;
+            position: fixed;
+            top: 0;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            background: rgba(15, 23, 42, 0.55);
+            backdrop-filter: blur(2px);
+            z-index: 1000;
+            align-items: center;
+            justify-content: center;
+            padding: 20px;
+        }
+
+        .modal-card {
+            background: #ffffff;
+            border-radius: 12px;
+            max-width: 720px;
+            width: 100%;
+            max-height: 85vh;
+            display: flex;
+            flex-direction: column;
+            padding: 24px;
+            box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.15);
+        }
+
+        .modal-body {
+            overflow-y: auto;
+            margin: 16px 0;
+        }
     </style>
 </head>
 <body>
@@ -343,8 +405,8 @@
     <div class="safe-banner">
         <span style="font-size: 1.3rem;">🛡️</span>
         <div>
-            <strong>SAFE RETRY WORKFLOW:</strong>
-            Retries are simulated safely in test mode. Zero WhatsApp messages are dispatched. Only masked phone numbers and audit statuses are updated in the SQLite history.
+            <strong>STAGE 7 DISPATCH PREVIEW & AUDIT:</strong>
+            Preview eligible student records before confirming. SAFE_TEST_MODE is strictly enforced: zero real WhatsApp messages are dispatched, and duplicate sends are automatically blocked.
         </div>
     </div>
 
@@ -430,24 +492,29 @@
             </div>
         </div>
 
-        <!-- Retry Action Bar -->
-        <div class="retry-bar">
-            <label style="display: flex; align-items: center; gap: 8px; font-size: 0.88rem; font-weight: 600; cursor: pointer;">
-                <input type="checkbox" id="selectAllFailed" style="cursor: pointer;">
-                <span>Select All Eligible Failed Records</span>
-            </label>
-            <button id="btnRetrySelected" class="btn-retry" type="button">
-                🔄 Retry Selected Records
+        <!-- Action Bar: Retry & Preview Dispatch -->
+        <div class="action-bar">
+            <div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap;">
+                <label style="display: flex; align-items: center; gap: 8px; font-size: 0.88rem; font-weight: 600; cursor: pointer;">
+                    <input type="checkbox" id="selectAllFailed" style="cursor: pointer;">
+                    <span>Select All Eligible Failed</span>
+                </label>
+                <button id="btnRetrySelected" class="btn-retry" type="button">
+                    🔄 Retry Selected
+                </button>
+            </div>
+            <button id="btnOpenSendPreview" class="btn-dispatch" type="button" data-batch-id="{{ selected_batch.batch_id }}">
+                👁️ Preview & Dispatch Eligible Reports
             </button>
         </div>
 
-        <!-- Dynamic Retry Notification Box -->
-        <div id="retryAlert" class="alert-box"></div>
+        <!-- Dynamic Notification Box -->
+        <div id="statusAlert" class="alert-box"></div>
 
         <!-- Per-Student Records Table -->
         <h3>Student Records ({{ records|length }})</h3>
         <p style="margin-top: 4px; font-size: 0.85rem; color: var(--text-muted);">
-            Privacy protected: Phone numbers are strictly masked (***-***-XXXX). Select failed records above to queue a safe retry.
+            Privacy protected: Phone numbers are strictly masked (***-***-XXXX). Select failed records to retry, or use the dispatch button to simulate sending matched reports.
         </p>
 
         <div class="table-container" style="margin-top: 10px;">
@@ -472,7 +539,7 @@
                                    class="record-checkbox"
                                    value="{{ r.id }}"
                                    data-status="{{ r.status }}"
-                                   {% if r.status == 'MATCHED' or r.status == 'RETRY_QUEUED' %}disabled title="Record cannot be retried"{% endif %}>
+                                   {% if r.status in ['MATCHED', 'RETRY_QUEUED', 'SENT_SIMULATED', 'SENT'] %}disabled title="Record is not an eligible failed row"{% endif %}>
                         </td>
                         <td>{{ loop.index }}</td>
                         <td class="mono"><strong>{{ r.usn }}</strong></td>
@@ -487,6 +554,8 @@
                         <td class="status-cell">
                             {% if r.status == 'MATCHED' %}
                                 <span class="badge badge-matched">MATCHED</span>
+                            {% elif r.status == 'SENT_SIMULATED' %}
+                                <span class="badge badge-sent">SENT_SIMULATED</span>
                             {% elif r.status == 'MISSING_REPORT' %}
                                 <span class="badge badge-missing">MISSING_REPORT</span>
                             {% elif r.status == 'AMBIGUOUS_IMAGE' %}
@@ -509,33 +578,82 @@
     </section>
     {% endif %}
 
+    <!-- Preview & Confirm Dispatch Modal -->
+    <div id="previewModal" class="modal-overlay">
+        <div class="modal-card">
+            <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--border); padding-bottom: 12px;">
+                <h3 style="font-size: 1.25rem; color: var(--text-main);">Dispatch Preview & Confirmation</h3>
+                <button id="btnCloseModal" type="button" style="background: none; border: none; font-size: 1.5rem; cursor: pointer; color: var(--text-muted);">&times;</button>
+            </div>
+
+            <div class="modal-body">
+                <div class="safe-banner" style="margin-bottom: 14px;">
+                    <span>🛡️</span>
+                    <div>
+                        <strong>SAFE TEST SIMULATION:</strong>
+                        No WhatsApp messages or network calls will occur. Status will be recorded as <code>SENT_SIMULATED</code>.
+                    </div>
+                </div>
+
+                <p id="previewSummaryText" style="font-size: 0.92rem; color: var(--text-main); font-weight: 500; margin-bottom: 12px;"></p>
+
+                <div class="table-container" style="max-height: 250px; overflow-y: auto;">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>USN</th>
+                                <th>Parent Phone</th>
+                                <th>Report Attachment</th>
+                                <th>Sample Message Body</th>
+                            </tr>
+                        </thead>
+                        <tbody id="previewTbody">
+                            <!-- Populated dynamically via fetch with .textContent -->
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+            <div style="display: flex; justify-content: flex-end; gap: 10px; border-top: 1px solid var(--border); padding-top: 14px;">
+                <button id="btnCancelModal" type="button" class="btn-link">Cancel</button>
+                <button id="btnConfirmSend" type="button" class="btn-dispatch">Confirm & Simulate Send</button>
+            </div>
+        </div>
+    </div>
+
 </div>
 
 <script>
     // ========================================================================
-    // SAFE RETRY FRONTEND LOGIC
+    // DOM REFERENCES
     // ========================================================================
     const selectAllCheckbox = document.getElementById('selectAllFailed');
     const btnRetrySelected = document.getElementById('btnRetrySelected');
-    const retryAlert = document.getElementById('retryAlert');
+    const btnOpenSendPreview = document.getElementById('btnOpenSendPreview');
+    const statusAlert = document.getElementById('statusAlert');
     const recordCheckboxes = document.querySelectorAll('.record-checkbox');
 
-    // Toggle all eligible failed checkboxes
+    const previewModal = document.getElementById('previewModal');
+    const btnCloseModal = document.getElementById('btnCloseModal');
+    const btnCancelModal = document.getElementById('btnCancelModal');
+    const btnConfirmSend = document.getElementById('btnConfirmSend');
+    const previewSummaryText = document.getElementById('previewSummaryText');
+    const previewTbody = document.getElementById('previewTbody');
+
+    // ========================================================================
+    // RETRY WORKFLOW
+    // ========================================================================
     if (selectAllCheckbox) {
         selectAllCheckbox.addEventListener('change', function() {
             const isChecked = this.checked;
             recordCheckboxes.forEach(cb => {
-                if (!cb.disabled) {
-                    cb.checked = isChecked;
-                }
+                if (!cb.disabled) cb.checked = isChecked;
             });
         });
     }
 
-    // Submit selected records to /api/retry
     if (btnRetrySelected) {
         btnRetrySelected.addEventListener('click', async function() {
-            // Collect checked IDs
             const selectedIds = [];
             recordCheckboxes.forEach(cb => {
                 if (cb.checked && !cb.disabled) {
@@ -558,18 +676,15 @@
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ record_ids: selectedIds })
                 });
-
                 const data = await response.json();
 
                 if (!response.ok || !data.success) {
                     showAlert(data.error || "Retry request failed.", false);
                 } else {
-                    // Update table rows dynamically
                     if (data.retried && data.retried.length > 0) {
                         data.retried.forEach(item => {
                             const row = document.getElementById('row-' + item.id);
                             if (row) {
-                                // Update status badge safely
                                 const statusCell = row.querySelector('.status-cell');
                                 if (statusCell) {
                                     statusCell.innerHTML = '';
@@ -578,8 +693,6 @@
                                     badge.textContent = item.status;
                                     statusCell.appendChild(badge);
                                 }
-
-                                // Update retry count
                                 const countCell = row.querySelector('.retry-count-cell');
                                 if (countCell) {
                                     countCell.innerHTML = '';
@@ -587,49 +700,191 @@
                                     strong.textContent = item.retry_count;
                                     countCell.appendChild(strong);
                                 }
-
-                                // Update details text safely
                                 const detailsCell = row.querySelector('.details-cell');
-                                if (detailsCell) {
-                                    detailsCell.textContent = item.details;
-                                }
+                                if (detailsCell) detailsCell.textContent = item.details;
 
-                                // Disable checkbox to prevent duplicate retry
                                 const cb = row.querySelector('.record-checkbox');
                                 if (cb) {
                                     cb.checked = false;
                                     cb.disabled = true;
-                                    cb.title = "Record is already queued for retry";
                                 }
                             }
                         });
                     }
-
                     if (selectAllCheckbox) selectAllCheckbox.checked = false;
-
-                    const msg = `Successfully queued ${data.retried_count} record(s) for retry. (Skipped: ${data.skipped_count})`;
-                    showAlert(msg, true);
+                    showAlert(`Successfully queued ${data.retried_count} record(s) for retry. (Skipped: ${data.skipped_count})`, true);
                 }
             } catch (err) {
                 showAlert("Network error: Unable to reach the server to submit retries.", false);
             } finally {
                 btnRetrySelected.disabled = false;
-                btnRetrySelected.textContent = "🔄 Retry Selected Records";
+                btnRetrySelected.textContent = "🔄 Retry Selected";
+            }
+        });
+    }
+
+    // ========================================================================
+    // PREVIEW & CONFIRM DISPATCH WORKFLOW
+    // ========================================================================
+    if (btnOpenSendPreview) {
+        btnOpenSendPreview.addEventListener('click', async function() {
+            const batchId = this.getAttribute('data-batch-id');
+            if (!batchId) return;
+
+            hideAlert();
+            btnOpenSendPreview.disabled = true;
+            btnOpenSendPreview.textContent = "⏳ Generating Preview...";
+
+            try {
+                const res = await fetch('/api/send/preview', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ batch_id: batchId })
+                });
+                const data = await res.json();
+
+                if (!res.ok || !data.success) {
+                    showAlert(data.error || "Failed to load dispatch preview.", false);
+                    return;
+                }
+
+                // Render preview records safely with textContent
+                previewTbody.innerHTML = '';
+                previewSummaryText.textContent = `Found ${data.eligible_count} eligible report(s) ready for dispatch simulation. (${data.ineligible_count} ineligible/already sent).`;
+
+                if (data.eligible_records.length === 0) {
+                    const tr = document.createElement('tr');
+                    const td = document.createElement('td');
+                    td.colSpan = 4;
+                    td.style.textAlign = 'center';
+                    td.style.color = '#64748b';
+                    td.textContent = 'No eligible records available to dispatch (all may be already sent or missing images).';
+                    tr.appendChild(td);
+                    previewTbody.appendChild(tr);
+                    btnConfirmSend.disabled = true;
+                } else {
+                    btnConfirmSend.disabled = false;
+                    data.eligible_records.forEach(rec => {
+                        const tr = document.createElement('tr');
+
+                        const tdUsn = document.createElement('td');
+                        tdUsn.className = 'mono';
+                        tdUsn.style.fontWeight = '600';
+                        tdUsn.textContent = rec.usn;
+                        tr.appendChild(tdUsn);
+
+                        const tdPhone = document.createElement('td');
+                        tdPhone.className = 'mono';
+                        tdPhone.textContent = rec.masked_phone;
+                        tr.appendChild(tdPhone);
+
+                        const tdFile = document.createElement('td');
+                        tdFile.className = 'mono';
+                        tdFile.textContent = rec.report_file;
+                        tr.appendChild(tdFile);
+
+                        const tdMsg = document.createElement('td');
+                        tdMsg.style.fontSize = '0.82rem';
+                        tdMsg.style.color = '#334155';
+                        tdMsg.textContent = rec.preview_message;
+                        tr.appendChild(tdMsg);
+
+                        previewTbody.appendChild(tr);
+                    });
+                }
+
+                previewModal.style.display = 'flex';
+
+            } catch (err) {
+                showAlert("Network error: Could not reach the server for preview.", false);
+            } finally {
+                btnOpenSendPreview.disabled = false;
+                btnOpenSendPreview.textContent = "👁️ Preview & Dispatch Eligible Reports";
+            }
+        });
+    }
+
+    // Modal controls
+    if (btnCloseModal) btnCloseModal.addEventListener('click', closeModal);
+    if (btnCancelModal) btnCancelModal.addEventListener('click', closeModal);
+
+    function closeModal() {
+        if (previewModal) previewModal.style.display = 'none';
+    }
+
+    // Confirm dispatch action
+    if (btnConfirmSend) {
+        btnConfirmSend.addEventListener('click', async function() {
+            const batchId = btnOpenSendPreview.getAttribute('data-batch-id');
+            if (!batchId) return;
+
+            btnConfirmSend.disabled = true;
+            btnConfirmSend.textContent = "⏳ Simulating Dispatch...";
+
+            try {
+                const res = await fetch('/api/send/confirm', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ batch_id: batchId })
+                });
+                const data = await res.json();
+
+                closeModal();
+
+                if (!res.ok || !data.success) {
+                    showAlert(data.error || "Failed to confirm dispatch.", false);
+                } else {
+                    // Update table rows to SENT_SIMULATED
+                    if (data.dispatched && data.dispatched.length > 0) {
+                        data.dispatched.forEach(item => {
+                            const row = document.getElementById('row-' + item.id);
+                            if (row) {
+                                const statusCell = row.querySelector('.status-cell');
+                                if (statusCell) {
+                                    statusCell.innerHTML = '';
+                                    const badge = document.createElement('span');
+                                    badge.className = 'badge badge-sent';
+                                    badge.textContent = item.status;
+                                    statusCell.appendChild(badge);
+                                }
+                                const detailsCell = row.querySelector('.details-cell');
+                                if (detailsCell) {
+                                    detailsCell.textContent = `Simulated dispatch at ${item.sent_at} to ${item.masked_phone} with report '${item.report_file}'.`;
+                                }
+                                const cb = row.querySelector('.record-checkbox');
+                                if (cb) {
+                                    cb.checked = false;
+                                    cb.disabled = true;
+                                    cb.title = "Record has already been dispatched";
+                                }
+                            }
+                        });
+                    }
+
+                    const alertMsg = `Dispatch simulation completed successfully: ${data.dispatched_count} report(s) dispatched. (Duplicate sends blocked: ${data.skipped_count}).`;
+                    showAlert(alertMsg, true);
+                }
+            } catch (err) {
+                closeModal();
+                showAlert("Network error during dispatch confirmation.", false);
+            } finally {
+                btnConfirmSend.disabled = false;
+                btnConfirmSend.textContent = "Confirm & Simulate Send";
             }
         });
     }
 
     function showAlert(msg, isSuccess) {
-        if (!retryAlert) return;
-        retryAlert.textContent = msg;
-        retryAlert.className = 'alert-box ' + (isSuccess ? 'alert-box-success' : 'alert-box-error');
-        retryAlert.style.display = 'block';
+        if (!statusAlert) return;
+        statusAlert.textContent = msg;
+        statusAlert.className = 'alert-box ' + (isSuccess ? 'alert-box-success' : 'alert-box-error');
+        statusAlert.style.display = 'block';
     }
 
     function hideAlert() {
-        if (!retryAlert) return;
-        retryAlert.style.display = 'none';
-        retryAlert.textContent = '';
+        if (!statusAlert) return;
+        statusAlert.style.display = 'none';
+        statusAlert.textContent = '';
     }
 </script>
 

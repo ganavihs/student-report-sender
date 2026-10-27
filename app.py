@@ -106,6 +106,8 @@ def init_db():
             cursor.execute("ALTER TABLE student_records ADD COLUMN retry_count INTEGER DEFAULT 0")
         if "last_retry_at" not in existing_cols:
             cursor.execute("ALTER TABLE student_records ADD COLUMN last_retry_at TEXT")
+        if "sent_at" not in existing_cols:
+            cursor.execute("ALTER TABLE student_records ADD COLUMN sent_at TEXT")
 
         conn.commit()
 
@@ -689,6 +691,180 @@ def retry_records():
         "retried_count": len(retried),
         "skipped_count": len(skipped),
         "retried": retried,
+        "skipped": skipped
+    }), 200
+
+
+@app.route("/api/send/preview", methods=["POST"])
+def send_preview():
+    """
+    Builds a pre-dispatch preview of eligible student reports.
+    WHY: Staff must be able to inspect masked contact info, report attachments,
+    and message copy before any dispatch simulation is executed.
+    """
+    if not request.is_json:
+        return jsonify({"success": False, "error": "Request body must be valid JSON."}), 400
+
+    payload = request.get_json() or {}
+    batch_id = payload.get("batch_id", "").strip()
+    record_ids = payload.get("record_ids", [])
+
+    if not batch_id and not record_ids:
+        return jsonify({"success": False, "error": "Either 'batch_id' or 'record_ids' must be provided."}), 400
+
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+
+        if record_ids and isinstance(record_ids, list):
+            placeholders = ",".join("?" for _ in record_ids)
+            cursor.execute(f"SELECT * FROM student_records WHERE id IN ({placeholders})", record_ids)
+        else:
+            cursor.execute("SELECT * FROM student_records WHERE batch_id = ?", (batch_id,))
+
+        rows = [dict(r) for r in cursor.fetchall()]
+
+    eligible = []
+    ineligible = []
+
+    for r in rows:
+        status = r["status"]
+        report_file = r["report_file"]
+        usn = r["usn"]
+        phone = r["masked_phone"]
+
+        # Check eligibility: Must have report file and valid matched status
+        if status in ("SENT", "SENT_SIMULATED"):
+            ineligible.append({
+                "id": r["id"],
+                "usn": usn,
+                "masked_phone": phone,
+                "reason": f"Already dispatched at {r.get('sent_at', 'previous session')}."
+            })
+        elif status in ("MATCHED", "RETRY_QUEUED") and report_file:
+            eligible.append({
+                "id": r["id"],
+                "usn": usn,
+                "masked_phone": phone,
+                "report_file": report_file,
+                "status": status,
+                "preview_message": f"Dear Parent, please find attached the academic progress report for student {usn}."
+            })
+        else:
+            ineligible.append({
+                "id": r["id"],
+                "usn": usn,
+                "masked_phone": phone,
+                "reason": f"Ineligible status '{status}' (cannot dispatch without matched report image)."
+            })
+
+    return jsonify({
+        "success": True,
+        "batch_id": batch_id,
+        "safe_mode": app.config.get("SAFE_TEST_MODE", True),
+        "eligible_count": len(eligible),
+        "ineligible_count": len(ineligible),
+        "eligible_records": eligible,
+        "ineligible_records": ineligible
+    }), 200
+
+
+@app.route("/api/send/confirm", methods=["POST"])
+def send_confirm():
+    """
+    Confirms dispatch of eligible student reports.
+
+    ACCIDENTAL SENDING & DUPLICATE SAFEGUARDS:
+    1. Strictly enforces SAFE_TEST_MODE (True by default) - zero real messages or pywhatkit calls.
+    2. Rejects duplicate sends if a record is already SENT or SENT_SIMULATED.
+    3. Rejects records without a matched report image.
+    4. Updates database status to 'SENT_SIMULATED' with timestamp.
+    5. Masked phone numbers are used in all returned data and logs.
+    """
+    if not request.is_json:
+        return jsonify({"success": False, "error": "Request body must be valid JSON."}), 400
+
+    payload = request.get_json() or {}
+    batch_id = payload.get("batch_id", "").strip()
+    record_ids = payload.get("record_ids", [])
+
+    if not batch_id and not record_ids:
+        return jsonify({"success": False, "error": "Either 'batch_id' or 'record_ids' must be provided."}), 400
+
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+
+        if record_ids and isinstance(record_ids, list):
+            placeholders = ",".join("?" for _ in record_ids)
+            cursor.execute(f"SELECT * FROM student_records WHERE id IN ({placeholders})", record_ids)
+        else:
+            cursor.execute("SELECT * FROM student_records WHERE batch_id = ?", (batch_id,))
+
+        records = [dict(r) for r in cursor.fetchall()]
+
+        dispatched = []
+        skipped = []
+        now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+        for r in records:
+            rec_id = r["id"]
+            usn = r["usn"]
+            phone = r["masked_phone"]
+            status = r["status"]
+            report_file = r["report_file"]
+
+            # Safeguard 1: Block duplicate sends
+            if status in ("SENT", "SENT_SIMULATED"):
+                skipped.append({
+                    "id": rec_id,
+                    "usn": usn,
+                    "reason": f"Duplicate send blocked: Record was already sent at {r.get('sent_at', 'earlier')}."
+                })
+                continue
+
+            # Safeguard 2: Block records missing a report file or in invalid status
+            if status not in ("MATCHED", "RETRY_QUEUED") or not report_file:
+                skipped.append({
+                    "id": rec_id,
+                    "usn": usn,
+                    "reason": f"Record is ineligible with status '{status}' (no report image matched)."
+                })
+                continue
+
+            # Execute safe guarded dispatch simulation (strictly no pywhatkit)
+            safe_dispatch_whatsapp(phone, report_file, usn)
+
+            # Update database record status and timestamp
+            new_status = "SENT_SIMULATED"
+            new_details = f"Simulated dispatch at {now_str} to {phone} with report '{report_file}'. (Safe test mode active)."
+
+            cursor.execute(
+                """
+                UPDATE student_records
+                SET status = ?, sent_at = ?, details = ?
+                WHERE id = ?
+                """,
+                (new_status, now_str, new_details, rec_id)
+            )
+
+            dispatched.append({
+                "id": rec_id,
+                "usn": usn,
+                "masked_phone": phone,
+                "report_file": report_file,
+                "status": new_status,
+                "sent_at": now_str,
+                "simulated": True
+            })
+
+        conn.commit()
+
+    return jsonify({
+        "success": True,
+        "safe_mode": app.config.get("SAFE_TEST_MODE", True),
+        "message": f"Successfully dispatched {len(dispatched)} report(s) in safe test mode.",
+        "dispatched_count": len(dispatched),
+        "skipped_count": len(skipped),
+        "dispatched": dispatched,
         "skipped": skipped
     }), 200
 
