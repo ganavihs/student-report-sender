@@ -334,7 +334,7 @@ If you are a teammate joining or continuing work on this project, follow this gu
 
 ### 1. Clone the Repository
 ```powershell
-git clone https://github.com/YOUR_USERNAME/student-report-sender.git
+git clone https://github.com/ganavihs/student-report-sender.git
 cd student-report-sender
 ```
 
