@@ -43,6 +43,11 @@ class TestReportSenderWorkflow(unittest.TestCase):
     def setUp(self):
         self.client = app.test_client()
         self._clear_test_folders()
+        # Set authenticated faculty session so existing workflow tests continue running seamlessly
+        with self.client.session_transaction() as sess:
+            sess["faculty_id"] = 1
+            sess["faculty_username"] = "faculty01"
+            sess["faculty_name"] = "Dr. Demo Faculty"
 
     def tearDown(self):
         self._clear_test_folders()
@@ -361,8 +366,8 @@ class TestReportSenderWorkflow(unittest.TestCase):
     # ========================================================================
 
     def test_cleanup_after_missing_csv_failure(self):
-        """Missing ff.csv failure must leave 0 orphan files in uploads/ and extracted_reports/."""
-        bad_zip = make_test_zip({"only_image.jpg": b"fake_data"})
+        """ZIP with neither ff.csv nor images must fail with HTTP 400 and leave 0 orphan files."""
+        bad_zip = make_test_zip({"readme.txt": b"no_images_or_csv"})
         res = self.client.post("/upload", data={"file": (bad_zip, "no_csv.zip")}, content_type="multipart/form-data")
         self.assertEqual(res.status_code, 400)
         self.assertEqual(len(os.listdir(UPLOAD_FOLDER)), 0)
@@ -659,6 +664,35 @@ class TestReportSenderWorkflow(unittest.TestCase):
         self.assertEqual(data["dispatched_count"], 0)
         self.assertEqual(data["skipped_count"], 1)
         self.assertIn("is ineligible with status", data["skipped"][0]["reason"])
+
+    # ========================================================================
+    # 11. STAGE 8 NAVIGATION & HISTORY POLISH
+    # ========================================================================
+
+    def test_history_batch_not_found_fallback(self):
+        """Requesting a nonexistent batch_id falls back gracefully with 200 OK and alert."""
+        res = self.client.get("/history?batch_id=batch_nonexistent_999")
+        self.assertEqual(res.status_code, 200)
+        html = res.get_data(as_text=True)
+        self.assertIn("batch_nonexistent_999", html)
+        self.assertIn("was not found in the database", html)
+
+    def test_history_selected_batch_renders_details_and_records(self):
+        """Valid batch_id renders records table, action buttons, and modal elements."""
+        zip_buf = make_test_zip({
+            "ff.csv": "USN,Phone\nTEST001,+15550000001\n",
+            "TEST001.jpg": b"img"
+        })
+        up_res = self.client.post("/upload", data={"file": (zip_buf, "test.zip")}, content_type="multipart/form-data")
+        batch_id = up_res.get_json()["batch_id"]
+
+        res = self.client.get(f"/history?batch_id={batch_id}")
+        self.assertEqual(res.status_code, 200)
+        html = res.get_data(as_text=True)
+        self.assertIn(batch_id, html)
+        self.assertIn("TEST001", html)
+        self.assertIn("***-***-0001", html)
+        self.assertIn("Preview & Dispatch Eligible Reports", html)
 
 
 if __name__ == "__main__":

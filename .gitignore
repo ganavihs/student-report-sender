@@ -1,7 +1,40 @@
+# Python Virtual Environments
 venv/
+env/
+ENV/
+.venv/
+
+# Byte-compiled / optimized / DLL files
 __pycache__/
+*.py[cod]
+*$py.class
+
+# SQLite Databases & Local Data (Never commit student databases)
+reports.db
+*.db
+*.sqlite
+*.sqlite3
+
+# Environment Variables & Secret Credentials
+.env
+.env.*
+
+# Uploads & Extracted Student Report Archives
 uploads/
 extracted_reports/
+
+# Generated Test Archives & CSV Data
 *.zip
 *.csv
-*.db
+
+# PyWhatKit Local Logs & History (Contains recipient phone numbers & local paths)
+PyWhatKit_DB.txt
+*.log
+
+# Editor & OS Artifacts
+.vscode/
+.idea/
+*.swp
+*.swo
+Thumbs.db
+Desktop.ini

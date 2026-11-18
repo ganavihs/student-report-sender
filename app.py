@@ -1,12 +1,15 @@
 import os
+import sys
 import re
 import uuid
 import shutil
 import sqlite3
 import zipfile
+from functools import wraps
 from datetime import datetime
 import pandas as pd
-from flask import Flask, render_template, request, jsonify
+from flask import Flask, render_template, request, jsonify, redirect, url_for, session, flash
+from werkzeug.security import generate_password_hash, check_password_hash
 from werkzeug.utils import secure_filename
 
 # Initialize the Flask application
@@ -16,13 +19,37 @@ app = Flask(__name__)
 # CONFIGURATION
 # ============================================================================
 
+# Secret key required for signing session cookies securely
+app.config["SECRET_KEY"] = os.environ.get("SECRET_KEY", "student-report-sender-secret-key-2026")
+
 # Limit incoming request payload to 50 MB to prevent Denial of Service (DoS)
 # via massive file uploads that could consume all server RAM.
 app.config["MAX_CONTENT_LENGTH"] = 50 * 1024 * 1024
 
-# Default safety switch: Ensures simulated mode is active so no real WhatsApp
-# messages can be triggered without explicit manual override.
-app.config["SAFE_TEST_MODE"] = True
+def _get_initial_safe_mode() -> bool:
+    """
+    Evaluates SAFE_TEST_MODE configuration from environment variables.
+    Defaults to True (safe simulation mode active).
+    Live WhatsApp sending is only enabled if explicitly requested via:
+      - ENABLE_LIVE_WHATSAPP='true' / '1' / 'yes'
+      - SAFE_TEST_MODE='false' / '0' / 'no'
+    Automatically enforces safe mode when running automated unittest test suites.
+    """
+    if any("unittest" in str(arg).lower() or "discover" in str(arg).lower() for arg in sys.argv):
+        return True
+
+    live_flag = os.environ.get("ENABLE_LIVE_WHATSAPP", "").strip().lower()
+    safe_env = os.environ.get("SAFE_TEST_MODE", "").strip().lower()
+
+    if live_flag in ("1", "true", "yes") or safe_env in ("0", "false", "no"):
+        return False
+
+    return True
+
+
+# Default safety switch: Enforces simulated mode (SAFE_TEST_MODE=True) by default.
+# Live sending is ONLY allowed when explicitly enabled via environment variable.
+app.config["SAFE_TEST_MODE"] = _get_initial_safe_mode()
 
 # Define base paths using absolute paths so the app works reliably regardless
 # of the current working directory from which Python was launched.
@@ -108,6 +135,96 @@ def init_db():
             cursor.execute("ALTER TABLE student_records ADD COLUMN last_retry_at TEXT")
         if "sent_at" not in existing_cols:
             cursor.execute("ALTER TABLE student_records ADD COLUMN sent_at TEXT")
+        # Stage 14: Per-recipient dispatch status and masked numbers
+        if "student_phone_masked" not in existing_cols:
+            cursor.execute("ALTER TABLE student_records ADD COLUMN student_phone_masked TEXT DEFAULT ''")
+        if "parent_phone_masked" not in existing_cols:
+            cursor.execute("ALTER TABLE student_records ADD COLUMN parent_phone_masked TEXT DEFAULT ''")
+        if "student_send_status" not in existing_cols:
+            cursor.execute("ALTER TABLE student_records ADD COLUMN student_send_status TEXT DEFAULT 'PENDING'")
+        if "parent_send_status" not in existing_cols:
+            cursor.execute("ALTER TABLE student_records ADD COLUMN parent_send_status TEXT DEFAULT 'PENDING'")
+        if "student_sent_at" not in existing_cols:
+            cursor.execute("ALTER TABLE student_records ADD COLUMN student_sent_at TEXT")
+        if "parent_sent_at" not in existing_cols:
+            cursor.execute("ALTER TABLE student_records ADD COLUMN parent_sent_at TEXT")
+        if "student_error" not in existing_cols:
+            cursor.execute("ALTER TABLE student_records ADD COLUMN student_error TEXT")
+        if "parent_error" not in existing_cols:
+            cursor.execute("ALTER TABLE student_records ADD COLUMN parent_error TEXT")
+
+        # 3. Faculty table: Stores registered faculty credentials and department info.
+        # SECURITY REQUIREMENT: Passwords are encrypted using Werkzeug generate_password_hash.
+        # Plain-text passwords are NEVER stored in the database.
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS faculty (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                username TEXT UNIQUE NOT NULL,
+                name TEXT NOT NULL,
+                email TEXT UNIQUE NOT NULL,
+                department TEXT,
+                password_hash TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+        """)
+
+        # Auto-seed a default faculty member if table is empty (for immediate testing and evaluation)
+        cursor.execute("SELECT COUNT(*) AS count FROM faculty")
+        row = cursor.fetchone()
+        if row and row["count"] == 0:
+            demo_hash = generate_password_hash("password123")
+            now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            cursor.execute("""
+                INSERT INTO faculty (username, name, email, department, password_hash, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+            """, ("faculty01", "Dr. Demo Faculty", "faculty01@college.edu", "Computer Science", demo_hash, now_str))
+
+        # 4. Students Master table: Stores permanent student directory (Name, USN, Class/Sem, Student WhatsApp, Parent WhatsApp)
+        # Enables registering student contacts once and reusing them across all CIEs.
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS students (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                usn TEXT UNIQUE NOT NULL,
+                name TEXT NOT NULL,
+                semester_class TEXT NOT NULL,
+                student_phone TEXT DEFAULT '',
+                parent_phone TEXT DEFAULT '',
+                phone TEXT DEFAULT '',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+        """)
+
+        # Migration check: Ensure student_phone, parent_phone, and phone exist if table already existed
+        cursor.execute("PRAGMA table_info(students)")
+        student_cols = {row["name"] for row in cursor.fetchall()}
+        if "student_phone" not in student_cols:
+            cursor.execute("ALTER TABLE students ADD COLUMN student_phone TEXT DEFAULT ''")
+            if "phone" in student_cols:
+                cursor.execute("UPDATE students SET student_phone = phone WHERE student_phone IS NULL OR student_phone = ''")
+        if "parent_phone" not in student_cols:
+            cursor.execute("ALTER TABLE students ADD COLUMN parent_phone TEXT DEFAULT ''")
+            if "phone" in student_cols:
+                cursor.execute("UPDATE students SET parent_phone = phone WHERE parent_phone IS NULL OR parent_phone = ''")
+        if "phone" not in student_cols:
+            cursor.execute("ALTER TABLE students ADD COLUMN phone TEXT DEFAULT ''")
+            if "parent_phone" in student_cols:
+                cursor.execute("UPDATE students SET phone = parent_phone WHERE phone IS NULL OR phone = ''")
+
+        # Auto-seed initial demo students if table is empty (matches sample_reports.zip USNs)
+        cursor.execute("SELECT COUNT(*) AS count FROM students")
+        row = cursor.fetchone()
+        if row and row["count"] == 0:
+            now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            demo_students = [
+                ("TEST001", "Aarav Sharma", "5th Sem - CSE 'A'", "+15550000001", "+15550000011", "+15550000011", now_str, now_str),
+                ("TEST002", "Ananya Rao", "5th Sem - CSE 'A'", "+15550000002", "+15550000022", "+15550000022", now_str, now_str),
+                ("TEST003", "Rohan Verma", "5th Sem - CSE 'B'", "+15550000003", "+15550000033", "+15550000033", now_str, now_str),
+            ]
+            cursor.executemany("""
+                INSERT INTO students (usn, name, semester_class, student_phone, parent_phone, phone, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """, demo_students)
 
         conn.commit()
 
@@ -150,7 +267,11 @@ def save_batch_history(batch_id: str, csv_path: str, summary: dict, students: li
                 s.get("masked_phone", "N/A"),
                 s.get("report_file"),
                 s.get("status", "UNKNOWN"),
-                s.get("details", "")
+                s.get("details", ""),
+                s.get("student_phone_masked") or s.get("masked_student_phone") or "N/A",
+                s.get("parent_phone_masked") or s.get("masked_parent_phone") or s.get("masked_phone") or "N/A",
+                "PENDING",
+                "PENDING"
             )
             for s in students
         ]
@@ -158,8 +279,9 @@ def save_batch_history(batch_id: str, csv_path: str, summary: dict, students: li
         cursor.executemany(
             """
             INSERT INTO student_records (
-                batch_id, usn, masked_phone, report_file, status, details
-            ) VALUES (?, ?, ?, ?, ?, ?)
+                batch_id, usn, masked_phone, report_file, status, details,
+                student_phone_masked, parent_phone_masked, student_send_status, parent_send_status
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             records_to_insert
         )
@@ -456,6 +578,8 @@ def validate_and_match_reports(target_extract_dir: str, csv_relative_path: str):
         students.append({
             "usn": raw_usn if raw_usn else f"ROW_{index + 1}",
             "masked_phone": masked,
+            "student_phone_masked": masked,
+            "parent_phone_masked": masked,
             "report_file": report_file,
             "status": status,
             "details": details
@@ -467,36 +591,220 @@ def validate_and_match_reports(target_extract_dir: str, csv_relative_path: str):
     return summary, students
 
 
-def safe_dispatch_whatsapp(phone: str, report_path: str, usn: str) -> dict:
+def match_reports_from_database(target_extract_dir: str):
+    """
+    Stage 12: Direct Database-Based Student Matching.
+    Matches marks card image filenames directly against the permanent SQLite
+    'students' master directory without requiring a CSV file for every upload.
+
+    Workflow:
+    1. Discovers marks card images across root and subfolders (.jpg, .jpeg, .png).
+    2. Extracts USN stem from each image filename (e.g. 'TEST001.jpg' -> 'TEST001').
+    3. Detects duplicate/conflicting images across folders (AMBIGUOUS_IMAGE).
+    4. Queries permanent 'students' directory to retrieve registered parent phone numbers.
+    5. Categorizes records into:
+       - MATCHED: Image uploaded & student registered in directory.
+       - MISSING_REPORT: Student is registered in directory, but no marks card found in ZIP.
+       - UNREGISTERED_STUDENT: Marks card uploaded, but USN is not in student directory.
+       - AMBIGUOUS_IMAGE: Multiple conflicting report images found for same USN stem.
+    """
+    # 1. Discover all image files and group by USN stem
+    image_candidates = {}
+
+    for root, _, files in os.walk(target_extract_dir):
+        for f in files:
+            if f.startswith("."):
+                continue
+            stem, ext = os.path.splitext(f)
+            if ext.lower() in ALLOWED_IMAGE_EXTENSIONS:
+                rel_path = os.path.relpath(os.path.join(root, f), target_extract_dir)
+                norm_usn = stem.strip().upper()
+                if not norm_usn:
+                    continue
+                if norm_usn not in image_candidates:
+                    image_candidates[norm_usn] = []
+                image_candidates[norm_usn].append(rel_path)
+
+    if not image_candidates:
+        raise ValueError("ZIP archive contains no valid student report images (.jpg, .jpeg, .png).")
+
+    # 2. Fetch all registered students from permanent students master table
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM students ORDER BY usn ASC")
+        registered_rows = [dict(r) for r in cursor.fetchall()]
+
+    registered_students = {s["usn"].strip().upper(): s for s in registered_rows}
+
+    summary = {
+        "total": 0,
+        "matched": 0,
+        "missing": 0,
+        "ambiguous": 0,
+        "invalid": 0
+    }
+    students_output = []
+    processed_usns = set()
+
+    # 3. Process each USN extracted from uploaded images
+    for usn, candidates in image_candidates.items():
+        processed_usns.add(usn)
+        registered_student = registered_students.get(usn)
+
+        # Conflict check: Multiple images with same USN stem across subfolders
+        if len(candidates) > 1:
+            p_phone = (registered_student.get("parent_phone") or registered_student.get("phone")) if registered_student else None
+            s_phone = (registered_student.get("student_phone") or registered_student.get("phone")) if registered_student else None
+            masked_p_phone = mask_phone(p_phone) if p_phone else "N/A"
+            masked_s_phone = mask_phone(s_phone) if s_phone else "N/A"
+            status = "AMBIGUOUS_IMAGE"
+            file_list = ", ".join(f"'{p}'" for p in sorted(candidates))
+            details = f"Multiple conflicting report images found across folders: {file_list}. Please remove duplicates."
+            summary["ambiguous"] += 1
+            summary["total"] += 1
+            students_output.append({
+                "usn": usn,
+                "masked_phone": masked_p_phone,
+                "student_phone_masked": masked_s_phone,
+                "parent_phone_masked": masked_p_phone,
+                "report_file": None,
+                "status": status,
+                "details": details
+            })
+
+        # Successfully matched against registered student
+        elif registered_student:
+            p_phone = registered_student.get("parent_phone") or registered_student.get("phone")
+            s_phone = registered_student.get("student_phone") or registered_student.get("phone")
+            masked_p_phone = mask_phone(p_phone) if p_phone else "N/A"
+            masked_s_phone = mask_phone(s_phone) if s_phone else "N/A"
+            status = "MATCHED"
+            details = f"Matched with registered student '{registered_student['name']}' ({registered_student['semester_class']})."
+            summary["matched"] += 1
+            summary["total"] += 1
+            students_output.append({
+                "usn": usn,
+                "masked_phone": masked_p_phone,
+                "student_phone_masked": masked_s_phone,
+                "parent_phone_masked": masked_p_phone,
+                "report_file": candidates[0],
+                "status": status,
+                "details": details
+            })
+
+        # Image found for an unregistered student
+        else:
+            status = "UNREGISTERED_STUDENT"
+            details = f"Marks card uploaded for USN '{usn}', but this student is not registered in the student directory. Please register them in Student Directory."
+            summary["invalid"] += 1
+            summary["total"] += 1
+            students_output.append({
+                "usn": usn,
+                "masked_phone": "N/A",
+                "student_phone_masked": "N/A",
+                "parent_phone_masked": "N/A",
+                "report_file": candidates[0],
+                "status": status,
+                "details": details
+            })
+
+    # 4. Identify registered students whose marks cards were NOT uploaded in this batch (MISSING_REPORT)
+    for reg_usn, reg_stu in registered_students.items():
+        if reg_usn not in processed_usns:
+            p_phone = reg_stu.get("parent_phone") or reg_stu.get("phone")
+            s_phone = reg_stu.get("student_phone") or reg_stu.get("phone")
+            status = "MISSING_REPORT"
+            details = f"No marks card image found for registered student '{reg_stu['name']}' ({reg_stu['semester_class']})."
+            summary["missing"] += 1
+            summary["total"] += 1
+            students_output.append({
+                "usn": reg_usn,
+                "masked_phone": mask_phone(p_phone) if p_phone else "N/A",
+                "student_phone_masked": mask_phone(s_phone) if s_phone else "N/A",
+                "parent_phone_masked": mask_phone(p_phone) if p_phone else "N/A",
+                "report_file": None,
+                "status": status,
+                "details": details
+            })
+
+    # Sort output alphabetically by USN for consistent UI presentation
+    students_output.sort(key=lambda s: s["usn"])
+
+    return summary, students_output
+
+
+def safe_dispatch_whatsapp(phone: str, report_path: str, usn: str, recipient_type: str = "PARENT", caption: str = "") -> dict:
     """
     Guarded dispatcher for WhatsApp report delivery.
 
-    ACCIDENTAL SENDING DEFENSE:
-    1. Strictly checks app.config['SAFE_TEST_MODE'] (defaults to True).
-    2. When SAFE_TEST_MODE is True, pywhatkit is NEVER imported or called.
-    3. All phone numbers are strictly masked in logs and returned responses.
-    4. Simulation mode returns a safe mocked delivery confirmation.
+    STAGE 14: PyWhatKit WhatsApp Integration.
+    1. Checks app.config['SAFE_TEST_MODE'] (defaults to True).
+    2. When SAFE_TEST_MODE is True: returns simulated dispatch without opening browser or sending.
+    3. When SAFE_TEST_MODE is False: executes pywhatkit.sendwhats_image with full exception handling.
+    4. Handles WhatsApp Web failures, internet errors, and PyAutoGUI exceptions safely.
     """
     masked = mask_phone(phone)
 
-    # Strict check: if safe test mode is enabled (default), NEVER make external calls
+    # 1. Safe Test Mode (default): Zero external network or GUI activity
     if app.config.get("SAFE_TEST_MODE", True):
-        # Simulation only: zero external network activity
         return {
             "success": True,
             "simulated": True,
+            "status": "SENT_SIMULATED",
             "usn": usn,
+            "recipient_type": recipient_type,
             "masked_phone": masked,
             "report_file": os.path.basename(report_path) if report_path else None,
-            "message": f"[SAFE MODE] Simulation: Report for {usn} to {masked} recorded without sending."
+            "message": f"[SAFE MODE] Simulation: Report for {usn} to {recipient_type} ({masked}) recorded without sending."
         }
 
-    # Safety tripwire: If SAFE_TEST_MODE were ever toggled False,
-    # prevent accidental execution without explicit administrator setup
-    raise RuntimeError(
-        "Direct WhatsApp dispatching is disabled by security policy. "
-        "SAFE_TEST_MODE must remain True in this development environment."
-    )
+    # 2. Live PyWhatKit Sending Mode (when SAFE_TEST_MODE is explicitly False)
+    try:
+        if not phone or not is_valid_phone(phone):
+            raise ValueError(f"Invalid phone number format for {recipient_type}: {masked}")
+        if not report_path or not os.path.exists(report_path):
+            raise FileNotFoundError(f"Report image file not found on server: {report_path}")
+
+        # Lazy import of pywhatkit inside function to protect offline import
+        import pywhatkit
+
+        msg_caption = caption or f"Dear {recipient_type.capitalize()}, please find attached the academic marks report for student {usn}."
+
+        # PyWhatKit sendwhats_image:
+        # wait_time=25 gives WhatsApp Web adequate time to load on desktop browser
+        # tab_close=True and close_time=3 automatically close the tab after dispatch
+        pywhatkit.sendwhats_image(
+            receiver=phone,
+            img_path=report_path,
+            caption=msg_caption,
+            wait_time=25,
+            tab_close=True,
+            close_time=3
+        )
+
+        return {
+            "success": True,
+            "simulated": False,
+            "status": "SENT",
+            "usn": usn,
+            "recipient_type": recipient_type,
+            "masked_phone": masked,
+            "report_file": os.path.basename(report_path),
+            "message": f"Successfully dispatched marks report via WhatsApp Web to {recipient_type} ({masked})."
+        }
+    except Exception as e:
+        error_msg = str(e)
+        return {
+            "success": False,
+            "simulated": False,
+            "status": "FAILED",
+            "usn": usn,
+            "recipient_type": recipient_type,
+            "masked_phone": masked,
+            "report_file": os.path.basename(report_path) if report_path else None,
+            "error": error_msg,
+            "message": f"WhatsApp Web dispatch to {recipient_type} ({masked}) failed: {error_msg}"
+        }
 
 
 # ============================================================================
@@ -517,22 +825,536 @@ def request_entity_too_large(error):
 
 
 # ============================================================================
-# ROUTES
+# AUTHENTICATION & ACCESS CONTROL HELPERS
+# ============================================================================
+
+def login_required(view_func):
+    """
+    Decorator ensuring that only authenticated faculty can access protected routes.
+    - Redirects browser GET requests to /login (with next parameter).
+    - Returns JSON HTTP 401 for API, AJAX, or upload requests.
+    - Respects app.config["LOGIN_DISABLED"] for custom testing overrides.
+    """
+    @wraps(view_func)
+    def wrapped_view(*args, **kwargs):
+        if app.config.get("LOGIN_DISABLED", False):
+            return view_func(*args, **kwargs)
+
+        if "faculty_id" not in session:
+            # If it's an API call, AJAX request, or POST upload, return 401 JSON
+            if request.is_json or request.path.startswith("/api/") or request.path == "/upload":
+                return jsonify({
+                    "success": False,
+                    "error": "Authentication required. Please log in with your faculty credentials."
+                }), 401
+
+            # Browser page request -> redirect to login with return path
+            return redirect(url_for("login", next=request.full_path if request.query_string else request.path))
+
+        return view_func(*args, **kwargs)
+
+    return wrapped_view
+
+
+@app.context_processor
+def inject_faculty():
+    """Provides current faculty session data and runtime mode to all Jinja2 templates."""
+    faculty = None
+    if "faculty_id" in session:
+        faculty = {
+            "id": session.get("faculty_id"),
+            "username": session.get("faculty_username"),
+            "name": session.get("faculty_name"),
+            "email": session.get("faculty_email"),
+            "department": session.get("faculty_dept")
+        }
+    return {
+        "current_faculty": faculty,
+        "safe_test_mode": app.config.get("SAFE_TEST_MODE", True)
+    }
+
+
+# ============================================================================
+# AUTHENTICATION ROUTES (REGISTRATION, LOGIN, LOGOUT)
+# ============================================================================
+
+@app.route("/register", methods=["GET", "POST"])
+def register():
+    """
+    Faculty registration endpoint.
+    Validates unique username/email, enforces strong password rules,
+    and stores securely hashed passwords in SQLite.
+    """
+    if "faculty_id" in session:
+        return redirect(url_for("index"))
+
+    error = None
+
+    if request.method == "POST":
+        if request.is_json:
+            data = request.get_json() or {}
+        else:
+            data = request.form
+
+        username = (data.get("username") or "").strip()
+        name = (data.get("name") or "").strip()
+        email = (data.get("email") or "").strip().lower()
+        department = (data.get("department") or "").strip()
+        password = data.get("password") or ""
+        confirm_password = data.get("confirm_password") or ""
+
+        # Validation rules
+        if not username or not name or not email or not password:
+            error = "Please fill in all required fields."
+        elif len(username) < 3:
+            error = "Faculty ID / Username must be at least 3 characters."
+        elif not re.match(r"^[^@]+@[^@]+\.[^@]+$", email):
+            error = "Please enter a valid email address (e.g., faculty@college.edu)."
+        elif len(password) < 6:
+            error = "Password must be at least 6 characters long."
+        elif password != confirm_password:
+            error = "Passwords do not match. Please re-enter identical passwords."
+        else:
+            try:
+                with get_db_connection() as conn:
+                    cursor = conn.cursor()
+
+                    # Check for duplicate username
+                    cursor.execute("SELECT id FROM faculty WHERE LOWER(username) = LOWER(?)", (username,))
+                    if cursor.fetchone():
+                        error = f"Faculty ID / Username '{username}' is already registered."
+                    else:
+                        # Check for duplicate email
+                        cursor.execute("SELECT id FROM faculty WHERE LOWER(email) = LOWER(?)", (email,))
+                        if cursor.fetchone():
+                            error = f"Email address '{email}' is already registered."
+                        else:
+                            # Hash password securely using Werkzeug (scrypt / pbkdf2)
+                            pw_hash = generate_password_hash(password)
+                            now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+                            cursor.execute(
+                                """
+                                INSERT INTO faculty (username, name, email, department, password_hash, created_at)
+                                VALUES (?, ?, ?, ?, ?, ?)
+                                """,
+                                (username, name, email, department or "General", pw_hash, now_str)
+                            )
+                            conn.commit()
+
+                            if request.is_json:
+                                return jsonify({
+                                    "success": True,
+                                    "message": "Faculty registered successfully."
+                                }), 201
+
+                            flash("Registration successful! Please sign in with your credentials.", "success")
+                            return redirect(url_for("login"))
+
+            except Exception as e:
+                error = f"Registration failed due to a database error: {str(e)}"
+
+        if request.is_json and error:
+            return jsonify({"success": False, "error": error}), 400
+
+    return render_template("register.html", error=error)
+
+
+@app.route("/login", methods=["GET", "POST"])
+def login():
+    """
+    Faculty login endpoint.
+    Authenticates faculty using username or email and verifies password hash.
+    Establishes a cryptographically signed user session upon successful authentication.
+    """
+    if "faculty_id" in session:
+        return redirect(url_for("index"))
+
+    error = None
+    next_url = request.args.get("next") or ""
+
+    if request.method == "POST":
+        if request.is_json:
+            data = request.get_json() or {}
+        else:
+            data = request.form
+
+        login_id = (data.get("username") or "").strip()
+        password = data.get("password") or ""
+        next_page = data.get("next") or next_url
+
+        if not login_id or not password:
+            error = "Please enter both your Faculty ID/Email and password."
+        else:
+            with get_db_connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    """
+                    SELECT * FROM faculty
+                    WHERE LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?)
+                    """,
+                    (login_id, login_id.lower())
+                )
+                faculty = cursor.fetchone()
+
+                if faculty and check_password_hash(faculty["password_hash"], password):
+                    # Login successful -> establish session
+                    session.clear()
+                    session["faculty_id"] = faculty["id"]
+                    session["faculty_username"] = faculty["username"]
+                    session["faculty_name"] = faculty["name"]
+                    session["faculty_email"] = faculty["email"]
+                    session["faculty_dept"] = faculty["department"]
+
+                    if request.is_json:
+                        return jsonify({
+                            "success": True,
+                            "message": "Login successful.",
+                            "faculty": {
+                                "id": faculty["id"],
+                                "username": faculty["username"],
+                                "name": faculty["name"],
+                                "email": faculty["email"]
+                            }
+                        }), 200
+
+                    # Prevent open redirect vulnerabilities by ensuring next_page is a relative path
+                    if next_page and next_page.startswith("/") and not next_page.startswith("//"):
+                        return redirect(next_page)
+                    return redirect(url_for("index"))
+                else:
+                    error = "Invalid Faculty ID/Email or password. Please try again."
+
+        if request.is_json and error:
+            return jsonify({"success": False, "error": error}), 401
+
+    return render_template("login.html", error=error, next_url=next_url)
+
+
+@app.route("/logout")
+def logout():
+    """Logs out the faculty member by clearing the session."""
+    session.clear()
+    flash("You have been logged out successfully.", "info")
+    return redirect(url_for("login"))
+
+
+# ============================================================================
+# PROTECTED APPLICATION ROUTES
 # ============================================================================
 
 @app.route("/")
+@login_required
 def index():
     """Renders the main dashboard page."""
     return render_template("index.html")
 
 
+# ============================================================================
+# STUDENT REGISTRATION & DIRECTORY MANAGEMENT (STAGE 11)
+# ============================================================================
+
+@app.route("/students")
+@login_required
+def students_list():
+    """
+    Renders the student directory and management interface.
+    Supports real-time search across USN, Student Name, and Class/Semester.
+    Masks parent phone numbers for privacy protection in the UI.
+    """
+    search_query = request.args.get("q", "").strip()
+
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+
+        if search_query:
+            term = f"%{search_query}%"
+            cursor.execute(
+                """
+                SELECT * FROM students
+                WHERE usn LIKE ? OR name LIKE ? OR semester_class LIKE ?
+                ORDER BY usn ASC
+                """,
+                (term, term, term)
+            )
+        else:
+            cursor.execute("SELECT * FROM students ORDER BY usn ASC")
+
+        raw_students = [dict(row) for row in cursor.fetchall()]
+
+        # Query total count and distinct classes for summary statistics
+        cursor.execute("SELECT COUNT(*) AS total FROM students")
+        total_count = cursor.fetchone()["total"]
+
+        cursor.execute("SELECT COUNT(DISTINCT semester_class) AS class_count FROM students")
+        class_count = cursor.fetchone()["class_count"]
+
+    # Format students: mask student phone and parent phone for UI presentation
+    formatted_students = []
+    for s in raw_students:
+        s_phone = s.get("student_phone") or s.get("phone") or ""
+        p_phone = s.get("parent_phone") or s.get("phone") or ""
+        formatted_students.append({
+            "id": s["id"],
+            "usn": s["usn"],
+            "name": s["name"],
+            "semester_class": s["semester_class"],
+            "student_phone_raw": s_phone,
+            "student_phone_masked": mask_phone(s_phone),
+            "parent_phone_raw": p_phone,
+            "parent_phone_masked": mask_phone(p_phone),
+            "phone_raw": p_phone,
+            "phone_masked": mask_phone(p_phone),
+            "created_at": s["created_at"],
+            "updated_at": s["updated_at"]
+        })
+
+    return render_template(
+        "students.html",
+        students=formatted_students,
+        total_count=total_count,
+        class_count=class_count,
+        search_query=search_query
+    )
+
+
+@app.route("/students/add", methods=["POST"])
+@login_required
+def student_add():
+    """
+    Registers a new student into the permanent directory.
+    Enforces uppercase normalized USN, uniqueness, and E.164 phone validation
+    for both student and parent contact numbers.
+    """
+    if request.is_json:
+        data = request.get_json() or {}
+    else:
+        data = request.form
+
+    usn = (data.get("usn") or "").strip().upper()
+    name = (data.get("name") or "").strip()
+    semester_class = (data.get("semester_class") or "").strip()
+    parent_phone = (data.get("parent_phone") or data.get("phone") or "").strip()
+    student_phone = (data.get("student_phone") or data.get("phone") or "").strip()
+
+    error = None
+
+    if not usn or not name or not semester_class or not parent_phone or not student_phone:
+        error = "Please fill in all fields (USN, Student Name, Semester/Class, Student Phone, Parent Phone)."
+    elif len(usn) < 3:
+        error = "USN must be at least 3 characters long."
+    elif not is_valid_phone(parent_phone):
+        error = "Invalid parent phone format. Must start with '+' and country code (e.g. +919876543210 or +15550000001)."
+    elif not is_valid_phone(student_phone):
+        error = "Invalid student phone format. Must start with '+' and country code (e.g. +919876543210 or +15550000001)."
+    else:
+        try:
+            with get_db_connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute("SELECT id FROM students WHERE UPPER(usn) = ?", (usn,))
+                if cursor.fetchone():
+                    error = f"Student with USN '{usn}' is already registered."
+                else:
+                    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                    cursor.execute(
+                        """
+                        INSERT INTO students (usn, name, semester_class, student_phone, parent_phone, phone, created_at, updated_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (usn, name, semester_class, student_phone, parent_phone, parent_phone, now_str, now_str)
+                    )
+                    conn.commit()
+
+                    if request.is_json:
+                        return jsonify({
+                            "success": True,
+                            "message": f"Student {name} ({usn}) registered successfully."
+                        }), 201
+
+                    flash(f"Student {name} ({usn}) registered successfully!", "success")
+                    return redirect(url_for("students_list"))
+
+        except Exception as e:
+            error = f"Database error saving student: {str(e)}"
+
+    if request.is_json:
+        return jsonify({"success": False, "error": error}), 400
+
+    flash(error, "error")
+    return redirect(url_for("students_list"))
+
+
+@app.route("/students/edit/<int:student_id>", methods=["POST"])
+@login_required
+def student_edit(student_id):
+    """
+    Updates an existing student's details (Name, Class/Semester, Student Phone, and Parent Phone).
+    """
+    if request.is_json:
+        data = request.get_json() or {}
+    else:
+        data = request.form
+
+    usn = (data.get("usn") or "").strip().upper()
+    name = (data.get("name") or "").strip()
+    semester_class = (data.get("semester_class") or "").strip()
+    parent_phone = (data.get("parent_phone") or data.get("phone") or "").strip()
+    student_phone = (data.get("student_phone") or data.get("phone") or "").strip()
+
+    error = None
+
+    if not name or not semester_class or not parent_phone or not student_phone:
+        error = "Name, Semester/Class, Student Phone, and Parent Phone cannot be empty."
+    elif not is_valid_phone(parent_phone):
+        error = "Invalid parent phone format. Must follow international E.164 format (e.g. +919876543210 or +15550000001)."
+    elif not is_valid_phone(student_phone):
+        error = "Invalid student phone format. Must follow international E.164 format (e.g. +919876543210 or +15550000001)."
+    else:
+        try:
+            with get_db_connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute("SELECT * FROM students WHERE id = ?", (student_id,))
+                student = cursor.fetchone()
+
+                if not student:
+                    error = "Student record not found."
+                else:
+                    target_usn = usn if usn else student["usn"]
+                    cursor.execute("SELECT id FROM students WHERE UPPER(usn) = ? AND id != ?", (target_usn, student_id))
+                    if cursor.fetchone():
+                        error = f"Another student is already registered with USN '{target_usn}'."
+                    else:
+                        now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                        cursor.execute(
+                            """
+                            UPDATE students
+                            SET usn = ?, name = ?, semester_class = ?, student_phone = ?, parent_phone = ?, phone = ?, updated_at = ?
+                            WHERE id = ?
+                            """,
+                            (target_usn, name, semester_class, student_phone, parent_phone, parent_phone, now_str, student_id)
+                        )
+                        conn.commit()
+
+                        if request.is_json:
+                            return jsonify({
+                                "success": True,
+                                "message": f"Student {name} ({target_usn}) updated successfully."
+                            }), 200
+
+                        flash(f"Student {name} ({target_usn}) updated successfully!", "success")
+                        return redirect(url_for("students_list"))
+
+        except Exception as e:
+            error = f"Database error updating student: {str(e)}"
+
+    if request.is_json:
+        return jsonify({"success": False, "error": error}), 400
+
+    flash(error, "error")
+    return redirect(url_for("students_list"))
+
+
+@app.route("/students/delete/<int:student_id>", methods=["POST"])
+@login_required
+def student_delete(student_id):
+    """
+    Deletes a student record from the permanent student master table.
+    """
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT name, usn FROM students WHERE id = ?", (student_id,))
+        student = cursor.fetchone()
+
+        if not student:
+            if request.is_json:
+                return jsonify({"success": False, "error": "Student record not found."}), 404
+            flash("Student record not found.", "error")
+            return redirect(url_for("students_list"))
+
+        name, usn = student["name"], student["usn"]
+        cursor.execute("DELETE FROM students WHERE id = ?", (student_id,))
+        conn.commit()
+
+    if request.is_json:
+        return jsonify({"success": True, "message": f"Student {name} ({usn}) deleted successfully."}), 200
+
+    flash(f"Student {name} ({usn}) removed from directory.", "info")
+    return redirect(url_for("students_list"))
+
+
+@app.route("/api/students", methods=["GET"])
+@login_required
+def api_students_list():
+    """API endpoint returning all registered students with masked contact numbers."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM students ORDER BY usn ASC")
+        rows = [dict(r) for r in cursor.fetchall()]
+
+    result = []
+    for r in rows:
+        s_phone = r.get("student_phone") or r.get("phone") or ""
+        p_phone = r.get("parent_phone") or r.get("phone") or ""
+        result.append({
+            "id": r["id"],
+            "usn": r["usn"],
+            "name": r["name"],
+            "semester_class": r["semester_class"],
+            "student_phone": mask_phone(s_phone),
+            "parent_phone": mask_phone(p_phone),
+            "masked_student_phone": mask_phone(s_phone),
+            "masked_parent_phone": mask_phone(p_phone),
+            "masked_phone": mask_phone(p_phone),
+            "created_at": r["created_at"],
+            "updated_at": r["updated_at"]
+        })
+
+    return jsonify({"success": True, "students": result, "count": len(result)})
+
+
+@app.route("/api/students/<int:student_id>", methods=["GET"])
+@login_required
+def api_student_detail(student_id):
+    """API endpoint returning single student record for modal pre-population."""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM students WHERE id = ?", (student_id,))
+        row = cursor.fetchone()
+
+    if not row:
+        return jsonify({"success": False, "error": "Student not found."}), 404
+
+    s = dict(row)
+    s_phone = s.get("student_phone") or s.get("phone") or ""
+    p_phone = s.get("parent_phone") or s.get("phone") or ""
+    return jsonify({
+        "success": True,
+        "student": {
+            "id": s["id"],
+            "usn": s["usn"],
+            "name": s["name"],
+            "semester_class": s["semester_class"],
+            "student_phone": s_phone,
+            "parent_phone": p_phone,
+            "phone": p_phone,
+            "masked_student_phone": mask_phone(s_phone),
+            "masked_parent_phone": mask_phone(p_phone),
+            "masked_phone": mask_phone(p_phone),
+            "created_at": s["created_at"],
+            "updated_at": s["updated_at"]
+        }
+    })
+
+
 @app.route("/history")
+@login_required
 def history():
     """
     Renders the batch processing history dashboard.
     Enables staff to view past batches and inspect their per-student records.
     """
     selected_batch_id = request.args.get("batch_id", "").strip()
+    batch_not_found = None
 
     with get_db_connection() as conn:
         cursor = conn.cursor()
@@ -554,6 +1376,16 @@ def history():
                     (selected_batch_id,)
                 )
                 records = [dict(r) for r in cursor.fetchall()]
+            else:
+                batch_not_found = selected_batch_id
+                # Fallback to the latest batch if available
+                if batches:
+                    selected_batch = batches[0]
+                    cursor.execute(
+                        "SELECT * FROM student_records WHERE batch_id = ? ORDER BY id ASC",
+                        (selected_batch["batch_id"],)
+                    )
+                    records = [dict(r) for r in cursor.fetchall()]
         elif batches:
             # Default to showing the most recent batch
             selected_batch = batches[0]
@@ -567,11 +1399,13 @@ def history():
         "history.html",
         batches=batches,
         selected_batch=selected_batch,
-        records=records
+        records=records,
+        batch_not_found=batch_not_found
     )
 
 
 @app.route("/api/history")
+@login_required
 def api_history():
     """API endpoint returning batch history in JSON format."""
     with get_db_connection() as conn:
@@ -582,16 +1416,18 @@ def api_history():
 
 
 @app.route("/api/retry", methods=["POST"])
+@login_required
 def retry_records():
     """
     Safely queues or simulates retrying eligible failed student records.
 
     SAFEGUARDS:
-    1. Rejects duplicate retries if a record is already RETRY_QUEUED.
-    2. Rejects retrying MATCHED records (successful records do not need retry).
-    3. Strictly enforces SAFE_TEST_MODE: zero real WhatsApp messages are sent.
-    4. Tracks retry_count and last_retry_at timestamp per student record.
-    5. Uses parameterized SQL queries (? placeholders).
+    1. Rejects duplicate retries if a record/recipient is already RETRY_QUEUED.
+    2. Rejects retrying successfully dispatched records without failure.
+    3. Strictly enforces SAFE_TEST_MODE: zero real WhatsApp messages during tests.
+    4. Supports individual recipient retries (student, parent, or all).
+    5. Tracks retry_count and last_retry_at timestamp per student record.
+    6. Uses parameterized SQL queries (? placeholders).
     """
     if not request.is_json:
         return jsonify({"success": False, "error": "Request body must be valid JSON."}), 400
@@ -599,6 +1435,7 @@ def retry_records():
     payload = request.get_json() or {}
     record_ids = payload.get("record_ids", [])
     batch_id = payload.get("batch_id", "")
+    target_recipient = str(payload.get("recipient", "all")).lower()  # "all", "student", "parent"
 
     # Support selecting all eligible failed records in a batch
     if record_ids == "all" and batch_id:
@@ -638,10 +1475,12 @@ def retry_records():
                 continue
 
             current_status = row["status"]
+            s_status = row["student_send_status"] if "student_send_status" in row.keys() else "PENDING"
+            p_status = row["parent_send_status"] if "parent_send_status" in row.keys() else "PENDING"
             usn = row["usn"]
             phone = row["masked_phone"]
 
-            # Safeguard 1: Do not retry already matched/successful records
+            # Safeguard 1: Do not retry already matched records that have never been queued or failed
             if current_status == "MATCHED":
                 skipped.append({
                     "id": rec_id_int,
@@ -651,27 +1490,51 @@ def retry_records():
                 continue
 
             # Safeguard 2: Do not duplicate retry if already queued
-            if current_status == "RETRY_QUEUED":
+            if target_recipient == "all" and current_status == "RETRY_QUEUED":
                 skipped.append({
                     "id": rec_id_int,
                     "usn": usn,
                     "reason": "Duplicate retry prevented: record is already queued for retry."
                 })
                 continue
+            elif target_recipient == "student" and s_status == "RETRY_QUEUED":
+                skipped.append({
+                    "id": rec_id_int,
+                    "usn": usn,
+                    "reason": "Duplicate retry prevented: student recipient is already queued for retry."
+                })
+                continue
+            elif target_recipient == "parent" and p_status == "RETRY_QUEUED":
+                skipped.append({
+                    "id": rec_id_int,
+                    "usn": usn,
+                    "reason": "Duplicate retry prevented: parent recipient is already queued for retry."
+                })
+                continue
+
+            # Update per-recipient statuses
+            new_s_status = s_status
+            new_p_status = p_status
+            if target_recipient in ("all", "student"):
+                new_s_status = "RETRY_QUEUED"
+            if target_recipient in ("all", "parent"):
+                new_p_status = "RETRY_QUEUED"
 
             # Eligible for safe retry simulation
             current_retries = row["retry_count"] or 0
             new_retries = current_retries + 1
             new_status = "RETRY_QUEUED"
-            new_details = f"Retry #{new_retries} queued at {now_str}. (Safe mode active, zero WhatsApp messages sent)."
+            new_details = f"Retry #{new_retries} queued at {now_str} for {target_recipient.upper()}. (Safe mode active, zero WhatsApp messages sent)."
 
             cursor.execute(
                 """
                 UPDATE student_records
-                SET status = ?, retry_count = ?, last_retry_at = ?, details = ?
+                SET status = ?, student_send_status = ?, parent_send_status = ?,
+                    student_error = NULL, parent_error = NULL,
+                    retry_count = ?, last_retry_at = ?, details = ?
                 WHERE id = ?
                 """,
-                (new_status, new_retries, now_str, new_details, rec_id_int)
+                (new_status, new_s_status, new_p_status, new_retries, now_str, new_details, rec_id_int)
             )
 
             retried.append({
@@ -679,6 +1542,9 @@ def retry_records():
                 "usn": usn,
                 "masked_phone": phone,
                 "status": new_status,
+                "student_send_status": new_s_status,
+                "parent_send_status": new_p_status,
+                "target_recipient": target_recipient,
                 "retry_count": new_retries,
                 "details": new_details
             })
@@ -696,6 +1562,7 @@ def retry_records():
 
 
 @app.route("/api/send/preview", methods=["POST"])
+@login_required
 def send_preview():
     """
     Builds a pre-dispatch preview of eligible student reports.
@@ -731,29 +1598,43 @@ def send_preview():
         report_file = r["report_file"]
         usn = r["usn"]
         phone = r["masked_phone"]
+        s_phone = r.get("student_phone_masked") or phone
+        p_phone = r.get("parent_phone_masked") or phone
+        s_status = r.get("student_send_status") or "PENDING"
+        p_status = r.get("parent_send_status") or "PENDING"
 
-        # Check eligibility: Must have report file and valid matched status
-        if status in ("SENT", "SENT_SIMULATED"):
+        # Check eligibility:
+        both_sent = (s_status in ("SENT", "SENT_SIMULATED") and p_status in ("SENT", "SENT_SIMULATED")) or status in ("SENT", "SENT_SIMULATED")
+
+        if both_sent:
             ineligible.append({
                 "id": r["id"],
                 "usn": usn,
                 "masked_phone": phone,
+                "student_phone_masked": s_phone,
+                "parent_phone_masked": p_phone,
                 "reason": f"Already dispatched at {r.get('sent_at', 'previous session')}."
             })
-        elif status in ("MATCHED", "RETRY_QUEUED") and report_file:
+        elif (status in ("MATCHED", "RETRY_QUEUED", "PARTIAL_FAILURE") or s_status in ("PENDING", "RETRY_QUEUED") or p_status in ("PENDING", "RETRY_QUEUED")) and report_file:
             eligible.append({
                 "id": r["id"],
                 "usn": usn,
                 "masked_phone": phone,
+                "student_phone_masked": s_phone,
+                "parent_phone_masked": p_phone,
+                "student_send_status": s_status,
+                "parent_send_status": p_status,
                 "report_file": report_file,
                 "status": status,
-                "preview_message": f"Dear Parent, please find attached the academic progress report for student {usn}."
+                "preview_message": f"Dear Parent & Student, please find attached the academic marks report for student {usn}."
             })
         else:
             ineligible.append({
                 "id": r["id"],
                 "usn": usn,
                 "masked_phone": phone,
+                "student_phone_masked": s_phone,
+                "parent_phone_masked": p_phone,
                 "reason": f"Ineligible status '{status}' (cannot dispatch without matched report image)."
             })
 
@@ -769,16 +1650,18 @@ def send_preview():
 
 
 @app.route("/api/send/confirm", methods=["POST"])
+@login_required
 def send_confirm():
     """
-    Confirms dispatch of eligible student reports.
+    Confirms dispatch of eligible student reports to both student_phone and parent_phone.
 
-    ACCIDENTAL SENDING & DUPLICATE SAFEGUARDS:
-    1. Strictly enforces SAFE_TEST_MODE (True by default) - zero real messages or pywhatkit calls.
-    2. Rejects duplicate sends if a record is already SENT or SENT_SIMULATED.
-    3. Rejects records without a matched report image.
-    4. Updates database status to 'SENT_SIMULATED' with timestamp.
-    5. Masked phone numbers are used in all returned data and logs.
+    SAFEGUARDS & FEATURES (STAGE 14):
+    1. Faculty confirmation required: executed only after preview approval.
+    2. SAFE_TEST_MODE=True by default: never sends real WhatsApp messages during tests.
+    3. Dual Recipient Dispatch: Sends each matched marks card image to both student_phone and parent_phone using USN matching.
+    4. Per-recipient status tracking: Tracks student_send_status and parent_send_status independently.
+    5. Duplicate Send Prevention: Prevents resending to recipients already marked SENT or SENT_SIMULATED.
+    6. Error Handling: Catches PyWhatKit/WhatsApp Web failures gracefully and marks recipient as FAILED.
     """
     if not request.is_json:
         return jsonify({"success": False, "error": "Request body must be valid JSON."}), 400
@@ -786,6 +1669,7 @@ def send_confirm():
     payload = request.get_json() or {}
     batch_id = payload.get("batch_id", "").strip()
     record_ids = payload.get("record_ids", [])
+    target_recipient = str(payload.get("recipient", "all")).lower()  # "all", "student", "parent"
 
     if not batch_id and not record_ids:
         return jsonify({"success": False, "error": "Either 'batch_id' or 'record_ids' must be provided."}), 400
@@ -811,18 +1695,37 @@ def send_confirm():
             phone = r["masked_phone"]
             status = r["status"]
             report_file = r["report_file"]
+            rec_batch_id = r["batch_id"]
+
+            s_status = r.get("student_send_status") or "PENDING"
+            p_status = r.get("parent_send_status") or "PENDING"
 
             # Safeguard 1: Block duplicate sends
-            if status in ("SENT", "SENT_SIMULATED"):
+            both_already_sent = (s_status in ("SENT", "SENT_SIMULATED") and p_status in ("SENT", "SENT_SIMULATED")) or status in ("SENT", "SENT_SIMULATED")
+            if both_already_sent and target_recipient == "all":
                 skipped.append({
                     "id": rec_id,
                     "usn": usn,
                     "reason": f"Duplicate send blocked: Record was already sent at {r.get('sent_at', 'earlier')}."
                 })
                 continue
+            elif target_recipient == "student" and s_status in ("SENT", "SENT_SIMULATED"):
+                skipped.append({
+                    "id": rec_id,
+                    "usn": usn,
+                    "reason": f"Duplicate send blocked: Student was already sent at {r.get('student_sent_at', 'earlier')}."
+                })
+                continue
+            elif target_recipient == "parent" and p_status in ("SENT", "SENT_SIMULATED"):
+                skipped.append({
+                    "id": rec_id,
+                    "usn": usn,
+                    "reason": f"Duplicate send blocked: Parent was already sent at {r.get('parent_sent_at', 'earlier')}."
+                })
+                continue
 
             # Safeguard 2: Block records missing a report file or in invalid status
-            if status not in ("MATCHED", "RETRY_QUEUED") or not report_file:
+            if (status not in ("MATCHED", "RETRY_QUEUED", "PARTIAL_FAILURE", "FAILED") and s_status not in ("PENDING", "RETRY_QUEUED") and p_status not in ("PENDING", "RETRY_QUEUED")) or not report_file:
                 skipped.append({
                     "id": rec_id,
                     "usn": usn,
@@ -830,41 +1733,170 @@ def send_confirm():
                 })
                 continue
 
-            # Execute safe guarded dispatch simulation (strictly no pywhatkit)
-            safe_dispatch_whatsapp(phone, report_file, usn)
+            # Look up registered student from permanent SQLite master table by USN
+            cursor.execute("SELECT student_phone, parent_phone, phone FROM students WHERE UPPER(usn) = ?", (usn.upper(),))
+            student_master = cursor.fetchone()
 
-            # Update database record status and timestamp
-            new_status = "SENT_SIMULATED"
-            new_details = f"Simulated dispatch at {now_str} to {phone} with report '{report_file}'. (Safe test mode active)."
+            if student_master:
+                real_student_phone = student_master["student_phone"] or student_master["phone"] or ""
+                real_parent_phone = student_master["parent_phone"] or student_master["phone"] or ""
+            else:
+                real_parent_phone = phone
+                real_student_phone = phone
+
+            report_full_path = os.path.join(EXTRACT_FOLDER, rec_batch_id, report_file) if report_file else None
+
+            should_send_student = target_recipient in ("all", "student")
+            should_send_parent = target_recipient in ("all", "parent")
+
+            new_s_status = s_status
+            new_p_status = p_status
+            s_sent_at = r.get("student_sent_at")
+            p_sent_at = r.get("parent_sent_at")
+            s_error = r.get("student_error")
+            p_error = r.get("parent_error")
+            recipient_details = {}
+
+            # Dispatch to Student WhatsApp
+            if should_send_student:
+                if s_status in ("SENT", "SENT_SIMULATED"):
+                    recipient_details["student"] = {"status": "SKIPPED", "reason": "Already sent"}
+                else:
+                    caption = f"Dear Student ({usn}), please find attached your academic marks card."
+                    s_res = safe_dispatch_whatsapp(
+                        phone=real_student_phone,
+                        report_path=report_full_path,
+                        usn=usn,
+                        recipient_type="STUDENT",
+                        caption=caption
+                    )
+                    new_s_status = s_res["status"]
+                    recipient_details["student"] = s_res
+                    if s_res.get("success"):
+                        s_sent_at = now_str
+                        s_error = None
+                    else:
+                        s_error = s_res.get("error")
+
+            # Dispatch to Parent WhatsApp
+            if should_send_parent:
+                if p_status in ("SENT", "SENT_SIMULATED"):
+                    recipient_details["parent"] = {"status": "SKIPPED", "reason": "Already sent"}
+                else:
+                    caption = f"Dear Parent, please find attached the academic marks report for student {usn}."
+                    p_res = safe_dispatch_whatsapp(
+                        phone=real_parent_phone,
+                        report_path=report_full_path,
+                        usn=usn,
+                        recipient_type="PARENT",
+                        caption=caption
+                    )
+                    new_p_status = p_res["status"]
+                    recipient_details["parent"] = p_res
+                    if p_res.get("success"):
+                        p_sent_at = now_str
+                        p_error = None
+                    else:
+                        p_error = p_res.get("error")
+
+            # Determine combined overall record status
+            if new_s_status in ("SENT", "SENT_SIMULATED") and new_p_status in ("SENT", "SENT_SIMULATED"):
+                new_status = "SENT_SIMULATED" if (new_s_status == "SENT_SIMULATED" or new_p_status == "SENT_SIMULATED") else "SENT"
+            elif (new_s_status in ("SENT", "SENT_SIMULATED") and new_p_status == "FAILED") or (new_p_status in ("SENT", "SENT_SIMULATED") and new_s_status == "FAILED"):
+                new_status = "PARTIAL_FAILURE"
+            elif new_s_status == "FAILED" and new_p_status == "FAILED":
+                new_status = "FAILED"
+            elif new_s_status in ("SENT", "SENT_SIMULATED") or new_p_status in ("SENT", "SENT_SIMULATED"):
+                new_status = "SENT_SIMULATED" if app.config.get("SAFE_TEST_MODE", True) else "SENT"
+            else:
+                new_status = "FAILED"
+
+            s_mask = mask_phone(real_student_phone) if real_student_phone else "N/A"
+            p_mask = mask_phone(real_parent_phone) if real_parent_phone else "N/A"
+
+            new_details = (
+                f"Dispatched: Student [{new_s_status}] ({s_mask}), "
+                f"Parent [{new_p_status}] ({p_mask}) at {now_str}. "
+                f"({'Safe test simulation active' if app.config.get('SAFE_TEST_MODE', True) else 'WhatsApp Web live'})."
+            )
 
             cursor.execute(
                 """
                 UPDATE student_records
-                SET status = ?, sent_at = ?, details = ?
+                SET status = ?,
+                    student_send_status = ?,
+                    parent_send_status = ?,
+                    student_sent_at = ?,
+                    parent_sent_at = ?,
+                    student_error = ?,
+                    parent_error = ?,
+                    student_phone_masked = ?,
+                    parent_phone_masked = ?,
+                    sent_at = ?,
+                    details = ?
                 WHERE id = ?
                 """,
-                (new_status, now_str, new_details, rec_id)
+                (
+                    new_status,
+                    new_s_status,
+                    new_p_status,
+                    s_sent_at,
+                    p_sent_at,
+                    s_error,
+                    p_error,
+                    s_mask,
+                    p_mask,
+                    now_str,
+                    new_details,
+                    rec_id
+                )
             )
 
             dispatched.append({
                 "id": rec_id,
                 "usn": usn,
-                "masked_phone": phone,
+                "masked_phone": p_mask,
+                "student_phone_masked": s_mask,
+                "parent_phone_masked": p_mask,
                 "report_file": report_file,
                 "status": new_status,
+                "student_send_status": new_s_status,
+                "parent_send_status": new_p_status,
+                "student_sent_at": s_sent_at,
+                "parent_sent_at": p_sent_at,
                 "sent_at": now_str,
-                "simulated": True
+                "simulated": app.config.get("SAFE_TEST_MODE", True),
+                "recipients": recipient_details
             })
 
         conn.commit()
 
+    successful = [r for r in dispatched if r["status"] in ("SENT", "SENT_SIMULATED")]
+    failed = [r for r in dispatched if r["status"] in ("FAILED", "PARTIAL_FAILURE")]
+    success_count = len(successful)
+    failed_count = len(failed)
+
+    if failed_count > 0 and success_count == 0:
+        msg = f"Dispatch failed for {failed_count} report(s). Please review errors in the table."
+        is_success = False
+    elif failed_count > 0:
+        msg = f"Dispatch completed with issues: {success_count} succeeded, {failed_count} failed."
+        is_success = True
+    else:
+        msg = f"Successfully dispatched {success_count} report(s)."
+        is_success = True
+
     return jsonify({
-        "success": True,
+        "success": is_success,
         "safe_mode": app.config.get("SAFE_TEST_MODE", True),
-        "message": f"Successfully dispatched {len(dispatched)} report(s) in safe test mode.",
-        "dispatched_count": len(dispatched),
+        "message": msg,
+        "dispatched_count": success_count,
+        "success_count": success_count,
+        "failed_count": failed_count,
         "skipped_count": len(skipped),
         "dispatched": dispatched,
+        "successful": successful,
+        "failed": failed,
         "skipped": skipped
     }), 200
 
@@ -880,6 +1912,7 @@ def status():
 
 
 @app.route("/upload", methods=["POST"])
+@login_required
 def upload_file():
     """
     Handles ZIP upload, enforces multi-layer security validations,
@@ -942,6 +1975,7 @@ def upload_file():
 
             # 10. Preliminary entry inspection & path traversal validation
             has_csv = False
+            has_images = False
 
             for member in entries:
                 # Symlink defense: Block symbolic links (prevents symlink-based Zip Slip)
@@ -966,10 +2000,12 @@ def upload_file():
                         )
                     if entry_basename.lower() == "ff.csv":
                         has_csv = True
+                    if ext in ALLOWED_IMAGE_EXTENSIONS:
+                        has_images = True
 
-            # 11. Verify that ff.csv exists anywhere in the archive (including subfolders)
-            if not has_csv:
-                raise ValueError("Required file 'ff.csv' was not found inside the ZIP archive.")
+            # 11. Verify that archive contains either ff.csv or report images (Stage 12: CSV is optional)
+            if not has_csv and not has_images:
+                raise ValueError("ZIP archive contains neither 'ff.csv' nor report images (.jpg, .jpeg, .png).")
 
             # 12. Safe streaming extraction with REAL-TIME decompressed byte counting
             total_extracted_bytes = 0
@@ -1000,28 +2036,37 @@ def upload_file():
                             )
                         target.write(chunk)
 
-        # 13. Walk the extracted directory to locate ff.csv (supports subfolders)
+        # 13. Walk the extracted directory to locate ff.csv if present
         detected_csv_path = None
-        for root, _, files in os.walk(target_extract_dir):
-            for f in files:
-                if f.lower() == "ff.csv":
-                    detected_csv_path = os.path.relpath(os.path.join(root, f), target_extract_dir)
+        if has_csv:
+            for root, _, files in os.walk(target_extract_dir):
+                for f in files:
+                    if f.lower() == "ff.csv":
+                        detected_csv_path = os.path.relpath(os.path.join(root, f), target_extract_dir)
+                        break
+                if detected_csv_path:
                     break
-            if detected_csv_path:
-                break
 
-        # 14. Validate CSV and match USNs to report images
-        summary, students = validate_and_match_reports(target_extract_dir, detected_csv_path)
+        # 14. Match USNs using CSV (Mode A) or Database Student Directory (Mode B - Stage 12)
+        if detected_csv_path:
+            summary, students = validate_and_match_reports(target_extract_dir, detected_csv_path)
+            batch_csv_display = detected_csv_path
+            msg = "Archive uploaded, validated, and reports matched successfully (using ff.csv)."
+        else:
+            summary, students = match_reports_from_database(target_extract_dir)
+            batch_csv_display = "Database Directory"
+            msg = "Archive uploaded and reports matched successfully using Student Master Directory."
 
         # 15. Persist processing history to SQLite database (parameterized queries)
-        save_batch_history(batch_folder_name, detected_csv_path, summary, students)
+        save_batch_history(batch_folder_name, batch_csv_display, summary, students)
 
         # 16. Return structured JSON with summary statistics and per-student details
         return jsonify({
             "success": True,
-            "message": "Archive uploaded, validated, and reports matched successfully.",
+            "message": msg,
             "batch_id": batch_folder_name,
-            "csv_path": detected_csv_path,
+            "csv_path": batch_csv_display,
+            "matching_mode": "csv" if detected_csv_path else "database",
             "summary": summary,
             "students": students
         }), 200

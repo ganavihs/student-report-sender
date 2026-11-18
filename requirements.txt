@@ -1,0 +1,10 @@
+# Student Report Sender - Core Dependencies
+# Note: Python standard library modules (sqlite3, zipfile, os, re, shutil, unittest)
+# are built-in and do not need to be installed.
+
+Flask>=3.0.0
+pandas>=2.0.0
+pywhatkit>=5.4
+pywin32>=306; sys_platform == 'win32'
+
+

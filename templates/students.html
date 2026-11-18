@@ -1,0 +1,780 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Student Directory - Student Report Sender</title>
+    <style>
+        :root {
+            --bg-color: #f1f5f9;
+            --card-bg: #ffffff;
+            --primary: #2563eb;
+            --primary-hover: #1d4ed8;
+            --success: #16a34a;
+            --success-bg: #dcfce7;
+            --warning: #d97706;
+            --warning-bg: #fef3c7;
+            --danger: #dc2626;
+            --danger-bg: #fee2e2;
+            --text-main: #0f172a;
+            --text-muted: #64748b;
+            --border: #e2e8f0;
+        }
+
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        }
+
+        body {
+            background-color: var(--bg-color);
+            color: var(--text-main);
+            padding: 30px 16px;
+            display: flex;
+            justify-content: center;
+        }
+
+        .container {
+            width: 100%;
+            max-width: 1040px;
+        }
+
+        .header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 24px;
+            flex-wrap: wrap;
+            gap: 12px;
+        }
+
+        .header h1 {
+            font-size: 1.55rem;
+            color: var(--primary);
+        }
+
+        .nav-links {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            flex-wrap: wrap;
+        }
+
+        .nav-link {
+            text-decoration: none;
+            font-size: 0.88rem;
+            font-weight: 600;
+            padding: 7px 14px;
+            border-radius: 6px;
+            border: 1px solid var(--border);
+            background: #ffffff;
+            color: var(--text-main);
+            transition: all 0.2s;
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+        }
+
+        .nav-link.active {
+            background-color: var(--primary);
+            color: #ffffff;
+            border-color: var(--primary);
+        }
+
+        .nav-link:hover:not(.active) {
+            border-color: var(--primary);
+            color: var(--primary);
+        }
+
+        .badge-safe {
+            background-color: #eff6ff;
+            color: #1e40af;
+            border: 1px solid #bfdbfe;
+            padding: 6px 12px;
+            border-radius: 9999px;
+            font-size: 0.8rem;
+            font-weight: 600;
+        }
+
+        .badge-live {
+            background-color: #fef2f2;
+            color: #991b1b;
+            border: 1px solid #fecaca;
+            padding: 6px 12px;
+            border-radius: 9999px;
+            font-size: 0.8rem;
+            font-weight: 700;
+            box-shadow: 0 0 0 1px rgba(220, 38, 38, 0.2);
+        }
+
+        .safe-banner {
+            background-color: #eff6ff;
+            border: 1px solid #bfdbfe;
+            border-left: 5px solid var(--primary);
+            color: #1e40af;
+            padding: 14px 18px;
+            border-radius: 8px;
+            margin-bottom: 24px;
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            font-size: 0.92rem;
+            line-height: 1.4;
+        }
+
+        .live-banner {
+            background-color: #fef2f2;
+            border: 1px solid #fecaca;
+            border-left: 5px solid #dc2626;
+            color: #991b1b;
+            padding: 14px 18px;
+            border-radius: 8px;
+            margin-bottom: 24px;
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            font-size: 0.92rem;
+            line-height: 1.4;
+            box-shadow: 0 2px 4px rgba(220, 38, 38, 0.1);
+        }
+
+        .live-banner strong {
+            font-weight: 700;
+            color: #b91c1c;
+        }
+
+        .card {
+            background: var(--card-bg);
+            border-radius: 12px;
+            padding: 24px;
+            box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.05);
+            margin-bottom: 24px;
+            border: 1px solid var(--border);
+        }
+
+        /* Summary Stats Cards */
+        .stats-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+            gap: 14px;
+            margin-bottom: 20px;
+        }
+
+        .stat-card {
+            padding: 16px;
+            border-radius: 8px;
+            text-align: center;
+            border: 1px solid var(--border);
+            background: #ffffff;
+        }
+
+        .stat-card .number {
+            font-size: 1.7rem;
+            font-weight: 700;
+            margin-bottom: 4px;
+            color: var(--primary);
+        }
+
+        .stat-card .label {
+            font-size: 0.78rem;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+            color: var(--text-muted);
+            font-weight: 600;
+        }
+
+        /* Action & Search Bar */
+        .toolbar {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 12px;
+            margin-bottom: 18px;
+        }
+
+        .search-form {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            flex: 1;
+            max-width: 480px;
+        }
+
+        .search-input {
+            width: 100%;
+            padding: 9px 14px;
+            border-radius: 6px;
+            border: 1px solid var(--border);
+            font-size: 0.9rem;
+            outline: none;
+            transition: border-color 0.2s;
+        }
+
+        .search-input:focus {
+            border-color: var(--primary);
+        }
+
+        .btn {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 9px 16px;
+            border-radius: 6px;
+            font-size: 0.88rem;
+            font-weight: 600;
+            cursor: pointer;
+            border: none;
+            transition: background-color 0.2s, opacity 0.2s;
+            text-decoration: none;
+        }
+
+        .btn-primary {
+            background-color: var(--primary);
+            color: #ffffff;
+        }
+
+        .btn-primary:hover {
+            background-color: var(--primary-hover);
+        }
+
+        .btn-secondary {
+            background-color: #f1f5f9;
+            color: #334155;
+            border: 1px solid var(--border);
+        }
+
+        .btn-secondary:hover {
+            background-color: #e2e8f0;
+        }
+
+        .btn-danger {
+            background-color: var(--danger);
+            color: #ffffff;
+        }
+
+        .btn-danger:hover {
+            background-color: #b91c1c;
+        }
+
+        .btn-sm {
+            padding: 5px 10px;
+            font-size: 0.78rem;
+            border-radius: 4px;
+        }
+
+        /* Table */
+        .table-container {
+            overflow-x: auto;
+            border: 1px solid var(--border);
+            border-radius: 8px;
+        }
+
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 0.88rem;
+            text-align: left;
+        }
+
+        th {
+            background-color: #f8fafc;
+            padding: 12px 14px;
+            font-weight: 600;
+            color: #334155;
+            border-bottom: 1px solid var(--border);
+        }
+
+        td {
+            padding: 12px 14px;
+            border-bottom: 1px solid var(--border);
+            vertical-align: middle;
+        }
+
+        tr:last-child td {
+            border-bottom: none;
+        }
+
+        tr:hover {
+            background-color: #f8fafc;
+        }
+
+        .mono {
+            font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+            font-size: 0.85rem;
+        }
+
+        .empty-state {
+            text-align: center;
+            padding: 40px 20px;
+            color: var(--text-muted);
+        }
+
+        /* Alert boxes */
+        .alert-box {
+            padding: 12px 16px;
+            border-radius: 6px;
+            margin-bottom: 18px;
+            font-size: 0.88rem;
+            line-height: 1.4;
+        }
+
+        .alert-box-success {
+            background-color: var(--success-bg);
+            border: 1px solid #a7f3d0;
+            color: #065f46;
+        }
+
+        .alert-box-error {
+            background-color: var(--danger-bg);
+            border: 1px solid #fecaca;
+            color: #991b1b;
+        }
+
+        .alert-box-info {
+            background-color: #eff6ff;
+            border: 1px solid #bfdbfe;
+            color: #1e40af;
+        }
+
+        /* Modal Overlay */
+        .modal-overlay {
+            display: none;
+            position: fixed;
+            top: 0;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            background: rgba(15, 23, 42, 0.55);
+            backdrop-filter: blur(2px);
+            z-index: 1000;
+            align-items: center;
+            justify-content: center;
+            padding: 20px;
+        }
+
+        .modal-card {
+            background: #ffffff;
+            border-radius: 12px;
+            max-width: 520px;
+            width: 100%;
+            padding: 24px;
+            box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.15);
+        }
+
+        .modal-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            border-bottom: 1px solid var(--border);
+            padding-bottom: 12px;
+            margin-bottom: 18px;
+        }
+
+        .modal-header h3 {
+            font-size: 1.25rem;
+            color: var(--text-main);
+        }
+
+        .modal-close {
+            background: none;
+            border: none;
+            font-size: 1.5rem;
+            cursor: pointer;
+            color: var(--text-muted);
+        }
+
+        .form-group {
+            margin-bottom: 16px;
+        }
+
+        .form-group label {
+            display: block;
+            font-size: 0.86rem;
+            font-weight: 600;
+            margin-bottom: 6px;
+            color: #334155;
+        }
+
+        .form-input {
+            width: 100%;
+            padding: 9px 12px;
+            border-radius: 6px;
+            border: 1px solid var(--border);
+            font-size: 0.9rem;
+            outline: none;
+        }
+
+        .form-input:focus {
+            border-color: var(--primary);
+        }
+
+        .modal-footer {
+            display: flex;
+            justify-content: flex-end;
+            gap: 10px;
+            margin-top: 20px;
+            border-top: 1px solid var(--border);
+            padding-top: 14px;
+        }
+    </style>
+</head>
+<body>
+
+<div class="container">
+
+    <!-- Header Navigation -->
+    <header class="header">
+        <h1>Student Report Sender</h1>
+        <div class="nav-links">
+            <a href="/" class="nav-link">📤 Upload Archive</a>
+            <a href="/history" class="nav-link">📜 History &amp; Dispatch</a>
+            <a href="/students" class="nav-link active">👥 Student Directory</a>
+            {% if safe_test_mode %}
+            <span class="badge-safe">🛡️ Safe Test Mode: Active</span>
+            {% else %}
+            <span class="badge-live">⚠️ Live Dispatch Mode: Active</span>
+            {% endif %}
+            {% if current_faculty %}
+            <span style="font-size: 0.85rem; color: #334155; font-weight: 600; padding: 6px 10px; background: #f8fafc; border: 1px solid var(--border); border-radius: 6px;">
+                👤 {{ current_faculty.name }} ({{ current_faculty.username }})
+            </span>
+            <a href="/logout" class="nav-link" style="color: #b91c1c; border-color: #fca5a5;">🚪 Logout</a>
+            {% else %}
+            <a href="/login" class="nav-link">🔑 Login</a>
+            {% endif %}
+        </div>
+    </header>
+
+    <!-- Safe / Live Mode Banner -->
+    {% if safe_test_mode %}
+    <div class="safe-banner">
+        <span style="font-size: 1.3rem;">🛡️</span>
+        <div>
+            <strong>STAGE 13 &mdash; SEPARATE STUDENT &amp; PARENT WHATSAPP CONTACTS:</strong>
+            Register and manage distinct contact numbers for students and parents. Contact numbers are validated against the international E.164 standard and strictly masked across public views for privacy protection.
+        </div>
+    </div>
+    {% else %}
+    <div class="live-banner">
+        <span style="font-size: 1.3rem;">⚠️</span>
+        <div>
+            <strong>LIVE DISPATCH MODE ACTIVE (HIGH CAUTION):</strong>
+            All student and parent phone numbers managed here are eligible for real automated WhatsApp dispatch via PyWhatKit during batch runs.
+        </div>
+    </div>
+    {% endif %}
+
+    <!-- Flashed Messages -->
+    {% with messages = get_flashed_messages(with_categories=true) %}
+      {% if messages %}
+        {% for category, message in messages %}
+          <div class="alert-box alert-box-{{ 'success' if category == 'success' else ('error' if category == 'error' else 'info') }}">
+            {{ message }}
+          </div>
+        {% endfor %}
+      {% endif %}
+    {% endwith %}
+
+    <!-- Overview Section -->
+    <section class="card">
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; flex-wrap: wrap; gap: 10px;">
+            <div>
+                <h2>Permanent Student Directory</h2>
+                <p style="color: var(--text-muted); font-size: 0.9rem; margin-top: 4px;">
+                    Central repository of students, sections, and parent contact numbers.
+                </p>
+            </div>
+            <button id="btnOpenAddModal" class="btn btn-primary" type="button">
+                ➕ Register New Student
+            </button>
+        </div>
+
+        <!-- Metric Cards -->
+        <div class="stats-grid">
+            <div class="stat-card">
+                <div class="number">{{ total_count }}</div>
+                <div class="label">Total Students</div>
+            </div>
+            <div class="stat-card">
+                <div class="number" style="color: #059669;">{{ class_count }}</div>
+                <div class="label">Active Classes / Semesters</div>
+            </div>
+        </div>
+
+        <!-- Search Toolbar -->
+        <div class="toolbar">
+            <form action="/students" method="GET" class="search-form">
+                <input type="text"
+                       name="q"
+                       class="search-input"
+                       placeholder="Search by USN, Student Name, or Class..."
+                       value="{{ search_query }}">
+                <button type="submit" class="btn btn-secondary">🔍 Search</button>
+                {% if search_query %}
+                <a href="/students" class="btn btn-secondary">Clear</a>
+                {% endif %}
+            </form>
+            <div style="font-size: 0.85rem; color: var(--text-muted);">
+                Showing <strong>{{ students|length }}</strong> record(s){% if search_query %} for "<em>{{ search_query }}</em>"{% endif %}
+            </div>
+        </div>
+
+        <!-- Student Records Table -->
+        {% if students %}
+        <div class="table-container">
+            <table>
+                <thead>
+                    <tr>
+                        <th style="width: 40px; text-align: center;">#</th>
+                        <th>Student USN</th>
+                        <th>Student Full Name</th>
+                        <th>Semester / Class</th>
+                        <th>Student Phone (Masked)</th>
+                        <th>Parent WhatsApp (Masked)</th>
+                        <th>Last Updated</th>
+                        <th style="text-align: center;">Actions</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for s in students %}
+                    <tr>
+                        <td style="text-align: center; color: var(--text-muted);">{{ loop.index }}</td>
+                        <td class="mono" style="font-weight: 700; color: var(--primary);">{{ s.usn }}</td>
+                        <td style="font-weight: 600;">{{ s.name }}</td>
+                        <td>
+                            <span style="background: #f1f5f9; padding: 3px 8px; border-radius: 4px; font-size: 0.82rem; font-weight: 500;">
+                                {{ s.semester_class }}
+                            </span>
+                        </td>
+                        <td class="mono" title="Student phone is masked for privacy protection">{{ s.student_phone_masked }}</td>
+                        <td class="mono" title="Parent phone is masked for privacy protection">{{ s.parent_phone_masked }}</td>
+                        <td style="font-size: 0.82rem; color: var(--text-muted);">{{ s.updated_at }}</td>
+                        <td style="text-align: center; white-space: nowrap;">
+                            <button type="button"
+                                    class="btn btn-secondary btn-sm btn-edit"
+                                    data-id="{{ s.id }}"
+                                    data-usn="{{ s.usn }}"
+                                    data-name="{{ s.name }}"
+                                    data-semester="{{ s.semester_class }}"
+                                    data-student-phone="{{ s.student_phone_raw }}"
+                                    data-parent-phone="{{ s.parent_phone_raw }}"
+                                    data-phone="{{ s.parent_phone_raw }}">
+                                ✏️ Edit
+                            </button>
+                            <button type="button"
+                                    class="btn btn-danger btn-sm btn-delete"
+                                    data-id="{{ s.id }}"
+                                    data-usn="{{ s.usn }}"
+                                    data-name="{{ s.name }}">
+                                🗑️ Delete
+                            </button>
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% else %}
+        <div class="empty-state">
+            <h3>No student records found</h3>
+            <p style="margin-top: 6px;">
+                {% if search_query %}
+                No students matched your search criteria "{{ search_query }}". Try clearing your search.
+                {% else %}
+                No students have been registered in the directory yet.
+                {% endif %}
+            </p>
+            {% if search_query %}
+            <a href="/students" class="btn btn-secondary" style="margin-top: 12px;">View All Students</a>
+            {% else %}
+            <button id="btnOpenAddModalEmpty" class="btn btn-primary" type="button" style="margin-top: 12px;">➕ Register First Student</button>
+            {% endif %}
+        </div>
+        {% endif %}
+    </section>
+
+</div>
+
+<!-- 1. Add Student Modal -->
+<div id="addStudentModal" class="modal-overlay">
+    <div class="modal-card">
+        <div class="modal-header">
+            <h3>Register New Student</h3>
+            <button type="button" class="modal-close" data-close="addStudentModal">&times;</button>
+        </div>
+        <form action="/students/add" method="POST">
+            <div class="form-group">
+                <label for="add_usn">Student USN *</label>
+                <input type="text" id="add_usn" name="usn" class="form-input mono" placeholder="e.g. 1MS21CS001" required>
+            </div>
+            <div class="form-group">
+                <label for="add_name">Student Full Name *</label>
+                <input type="text" id="add_name" name="name" class="form-input" placeholder="e.g. Rahul Sharma" required>
+            </div>
+            <div class="form-group">
+                <label for="add_class">Semester &amp; Section *</label>
+                <input type="text" id="add_class" name="semester_class" class="form-input" placeholder="e.g. 5th Sem - CSE 'A'" required>
+            </div>
+            <div class="form-group">
+                <label for="add_student_phone">Student WhatsApp Number (E.164 with Country Code) *</label>
+                <input type="text" id="add_student_phone" name="student_phone" class="form-input mono" placeholder="e.g. +919876543210 or +15550000001" required>
+                <div style="font-size: 0.78rem; color: var(--text-muted); margin-top: 4px;">
+                    Student's direct contact. Must include '+' and country code.
+                </div>
+            </div>
+            <div class="form-group">
+                <label for="add_parent_phone">Parent WhatsApp Number (E.164 with Country Code) *</label>
+                <input type="text" id="add_parent_phone" name="parent_phone" class="form-input mono" placeholder="e.g. +919876543211 or +15550000002" required>
+                <div style="font-size: 0.78rem; color: var(--text-muted); margin-top: 4px;">
+                    Parent's contact for academic reports. Must include '+' and country code.
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" data-close="addStudentModal">Cancel</button>
+                <button type="submit" class="btn btn-primary">Save Student</button>
+            </div>
+        </form>
+    </div>
+</div>
+
+<!-- 2. Edit Student Modal -->
+<div id="editStudentModal" class="modal-overlay">
+    <div class="modal-card">
+        <div class="modal-header">
+            <h3>Edit Student Record</h3>
+            <button type="button" class="modal-close" data-close="editStudentModal">&times;</button>
+        </div>
+        <form id="editStudentForm" method="POST">
+            <div class="form-group">
+                <label for="edit_usn">Student USN *</label>
+                <input type="text" id="edit_usn" name="usn" class="form-input mono" required>
+            </div>
+            <div class="form-group">
+                <label for="edit_name">Student Full Name *</label>
+                <input type="text" id="edit_name" name="name" class="form-input" required>
+            </div>
+            <div class="form-group">
+                <label for="edit_class">Semester &amp; Section *</label>
+                <input type="text" id="edit_class" name="semester_class" class="form-input" required>
+            </div>
+            <div class="form-group">
+                <label for="edit_student_phone">Student WhatsApp Number *</label>
+                <input type="text" id="edit_student_phone" name="student_phone" class="form-input mono" required>
+            </div>
+            <div class="form-group">
+                <label for="edit_parent_phone">Parent WhatsApp Number *</label>
+                <input type="text" id="edit_parent_phone" name="parent_phone" class="form-input mono" required>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" data-close="editStudentModal">Cancel</button>
+                <button type="submit" class="btn btn-primary">Update Changes</button>
+            </div>
+        </form>
+    </div>
+</div>
+
+<!-- 3. Delete Student Confirmation Modal -->
+<div id="deleteStudentModal" class="modal-overlay">
+    <div class="modal-card" style="max-width: 440px;">
+        <div class="modal-header">
+            <h3 style="color: var(--danger);">Confirm Student Deletion</h3>
+            <button type="button" class="modal-close" data-close="deleteStudentModal">&times;</button>
+        </div>
+        <p style="font-size: 0.92rem; color: #334155; line-height: 1.5;">
+            Are you sure you want to remove <strong id="deleteStudentName"></strong> (<code class="mono" id="deleteStudentUsn"></code>) from the permanent directory?
+        </p>
+        <p style="font-size: 0.82rem; color: var(--text-muted); margin-top: 8px;">
+            This action cannot be undone. Past report batches in history will remain intact.
+        </p>
+        <form id="deleteStudentForm" method="POST">
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" data-close="deleteStudentModal">Cancel</button>
+                <button type="submit" class="btn btn-danger">Yes, Delete Record</button>
+            </div>
+        </form>
+    </div>
+</div>
+
+<script>
+    // Modal Helpers
+    function openModal(modalId) {
+        const modal = document.getElementById(modalId);
+        if (modal) modal.style.display = 'flex';
+    }
+
+    function closeModal(modalId) {
+        const modal = document.getElementById(modalId);
+        if (modal) modal.style.display = 'none';
+    }
+
+    // Attach Close handlers to buttons with data-close attribute
+    document.querySelectorAll('[data-close]').forEach(btn => {
+        btn.addEventListener('click', function() {
+            closeModal(this.getAttribute('data-close'));
+        });
+    });
+
+    // Close when clicking modal backdrop
+    document.querySelectorAll('.modal-overlay').forEach(overlay => {
+        overlay.addEventListener('click', function(e) {
+            if (e.target === this) {
+                this.style.display = 'none';
+            }
+        });
+    });
+
+    // Open Add Modal
+    const btnOpenAddModal = document.getElementById('btnOpenAddModal');
+    if (btnOpenAddModal) {
+        btnOpenAddModal.addEventListener('click', () => openModal('addStudentModal'));
+    }
+    const btnOpenAddModalEmpty = document.getElementById('btnOpenAddModalEmpty');
+    if (btnOpenAddModalEmpty) {
+        btnOpenAddModalEmpty.addEventListener('click', () => openModal('addStudentModal'));
+    }
+
+    // Open Edit Modal with Pre-populated details
+    document.querySelectorAll('.btn-edit').forEach(btn => {
+        btn.addEventListener('click', function() {
+            const id = this.getAttribute('data-id');
+            const usn = this.getAttribute('data-usn');
+            const name = this.getAttribute('data-name');
+            const semester = this.getAttribute('data-semester');
+            const studentPhone = this.getAttribute('data-student-phone') || this.getAttribute('data-phone') || '';
+            const parentPhone = this.getAttribute('data-parent-phone') || this.getAttribute('data-phone') || '';
+
+            document.getElementById('edit_usn').value = usn;
+            document.getElementById('edit_name').value = name;
+            document.getElementById('edit_class').value = semester;
+            const sPhoneInput = document.getElementById('edit_student_phone');
+            if (sPhoneInput) sPhoneInput.value = studentPhone;
+            const pPhoneInput = document.getElementById('edit_parent_phone');
+            if (pPhoneInput) pPhoneInput.value = parentPhone;
+
+            document.getElementById('editStudentForm').action = '/students/edit/' + id;
+            openModal('editStudentModal');
+        });
+    });
+
+    // Open Delete Modal
+    document.querySelectorAll('.btn-delete').forEach(btn => {
+        btn.addEventListener('click', function() {
+            const id = this.getAttribute('data-id');
+            const usn = this.getAttribute('data-usn');
+            const name = this.getAttribute('data-name');
+
+            document.getElementById('deleteStudentUsn').textContent = usn;
+            document.getElementById('deleteStudentName').textContent = name;
+
+            document.getElementById('deleteStudentForm').action = '/students/delete/' + id;
+            openModal('deleteStudentModal');
+        });
+    });
+</script>
+
+</body>
+</html>
+

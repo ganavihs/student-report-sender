@@ -42,7 +42,7 @@
             max-width: 960px;
         }
 
-        /* Safe-Mode Alert Banner */
+        /* Safe-Mode & Live-Mode Alert Banners */
         .safe-banner {
             background-color: #eff6ff;
             border: 1px solid #bfdbfe;
@@ -60,6 +60,48 @@
 
         .safe-banner strong {
             font-weight: 700;
+        }
+
+        .live-banner {
+            background-color: #fef2f2;
+            border: 1px solid #fecaca;
+            border-left: 5px solid #dc2626;
+            color: #991b1b;
+            padding: 14px 18px;
+            border-radius: 8px;
+            margin-bottom: 24px;
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            font-size: 0.92rem;
+            line-height: 1.4;
+            box-shadow: 0 2px 4px rgba(220, 38, 38, 0.1);
+        }
+
+        .live-banner strong {
+            font-weight: 700;
+            color: #b91c1c;
+        }
+
+        .badge-safe {
+            background-color: #eff6ff;
+            color: #1e40af;
+            border: 1px solid #bfdbfe;
+            padding: 6px 12px;
+            border-radius: 9999px;
+            font-size: 0.8rem;
+            font-weight: 600;
+        }
+
+        .badge-live {
+            background-color: #fef2f2;
+            color: #991b1b;
+            border: 1px solid #fecaca;
+            padding: 6px 12px;
+            border-radius: 9999px;
+            font-size: 0.8rem;
+            font-weight: 700;
+            box-shadow: 0 0 0 1px rgba(220, 38, 38, 0.2);
         }
 
         .card {
@@ -273,9 +315,78 @@
             color: #047857;
         }
 
+        .badge-retry {
+            background-color: #e0f2fe;
+            color: #0284c7;
+        }
+
+        .badge-unregistered {
+            background-color: #ffedd5;
+            color: #c2410c;
+        }
+
         .mono {
             font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
             font-size: 0.85rem;
+        }
+
+        /* Navigation Links */
+        .nav-link {
+            text-decoration: none;
+            font-size: 0.88rem;
+            font-weight: 600;
+            padding: 7px 14px;
+            border-radius: 6px;
+            border: 1px solid var(--border);
+            background: #ffffff;
+            color: var(--text-main);
+            transition: all 0.2s;
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+        }
+
+        .nav-link.active {
+            background-color: var(--primary);
+            color: #ffffff;
+            border-color: var(--primary);
+        }
+
+        .nav-link:hover:not(.active) {
+            border-color: var(--primary);
+            color: var(--primary);
+        }
+
+        /* Selected File Feedback inside Dropzone */
+        .file-selected-box {
+            display: none;
+            margin-top: 10px;
+            font-size: 0.88rem;
+            color: #1e40af;
+            font-weight: 600;
+            background: #eff6ff;
+            border: 1px solid #bfdbfe;
+            border-radius: 6px;
+            padding: 8px 12px;
+            align-items: center;
+            justify-content: center;
+            gap: 8px;
+        }
+
+        /* Error Dismiss Button */
+        .alert-close {
+            float: right;
+            cursor: pointer;
+            background: none;
+            border: none;
+            font-size: 1.25rem;
+            line-height: 1;
+            color: inherit;
+            opacity: 0.7;
+        }
+
+        .alert-close:hover {
+            opacity: 1;
         }
     </style>
 </head>
@@ -284,15 +395,30 @@
 <div class="container">
 
     <!-- Header Navigation -->
-    <header style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px;">
+    <header style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; flex-wrap: wrap; gap: 12px;">
         <h1 style="font-size: 1.55rem; color: var(--primary);">Student Report Sender</h1>
-        <div style="display: flex; align-items: center; gap: 12px;">
-            <a href="/history" style="color: var(--primary); text-decoration: none; font-size: 0.88rem; font-weight: 600; padding: 6px 12px; border-radius: 6px; border: 1px solid var(--border); background: #ffffff;">📜 View History</a>
-            <span style="background-color: #eff6ff; color: #1e40af; border: 1px solid #bfdbfe; padding: 5px 12px; border-radius: 9999px; font-size: 0.8rem; font-weight: 600;">🛡️ Safe Test Mode: Active</span>
+        <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+            <a href="/" class="nav-link active">📤 Upload Archive</a>
+            <a href="/history" class="nav-link">📜 History &amp; Dispatch</a>
+            <a href="/students" class="nav-link">👥 Student Directory</a>
+            {% if safe_test_mode %}
+            <span class="badge-safe">🛡️ Safe Test Mode: Active</span>
+            {% else %}
+            <span class="badge-live">⚠️ Live Dispatch Mode: Active</span>
+            {% endif %}
+            {% if current_faculty %}
+            <span style="font-size: 0.85rem; color: #334155; font-weight: 600; padding: 6px 10px; background: #f8fafc; border: 1px solid var(--border); border-radius: 6px;">
+                👤 {{ current_faculty.name }} ({{ current_faculty.username }})
+            </span>
+            <a href="/logout" class="nav-link" style="color: #b91c1c; border-color: #fca5a5;">🚪 Logout</a>
+            {% else %}
+            <a href="/login" class="nav-link">🔑 Login</a>
+            {% endif %}
         </div>
     </header>
 
-    <!-- 1. Safe-Mode Banner: Always visible to reassure staff & examiners -->
+    <!-- 1. Mode Banner: Always visible to reassure staff & examiners -->
+    {% if safe_test_mode %}
     <div class="safe-banner">
         <span style="font-size: 1.3rem;">🛡️</span>
         <div>
@@ -300,22 +426,35 @@
             Real WhatsApp messages and pywhatkit calls are strictly disabled. The system will only validate files, match USNs, and simulate delivery.
         </div>
     </div>
+    {% else %}
+    <div class="live-banner">
+        <span style="font-size: 1.3rem;">⚠️</span>
+        <div>
+            <strong>LIVE DISPATCH MODE ACTIVE (HIGH CAUTION):</strong>
+            Real WhatsApp sending is currently enabled. Confirming any dispatch will open WhatsApp Web and send actual marks card images to registered student and parent numbers.
+        </div>
+    </div>
+    {% endif %}
 
     <!-- 2. ZIP Archive Upload Form -->
     <section class="card">
         <h2>Upload Report Archive</h2>
         <p>
-            Upload a <strong>.ZIP</strong> archive containing <code>ff.csv</code>
-            (columns: <code>USN</code>, <code>Phone</code>) and student report images
-            (<code>{USN}.jpg / .jpeg / .png</code>).
+            Upload a <strong>.ZIP</strong> archive containing student report images (<code>{USN}.jpg / .jpeg / .png</code>).
+            Matching against registered students in the <strong>Student Directory</strong> is automatic!
+            <em>(CSV import with <code>ff.csv</code> remains supported as an optional override.)</em>
         </p>
 
         <form id="uploadForm" class="upload-form">
             <div class="file-dropzone">
                 <input type="file" id="zipFileInput" class="file-input" accept=".zip" required>
+                <div id="fileSelectedBox" class="file-selected-box">
+                    <span>📁</span>
+                    <span id="selectedFileName"></span>
+                </div>
             </div>
             <button type="submit" id="submitBtn" class="btn-submit">
-                Upload & Process Archive
+                Upload &amp; Process Archive
             </button>
             <div id="loadingIndicator" class="status-loading">
                 <div class="spinner"></div>
@@ -325,6 +464,7 @@
 
         <!-- Dynamic Error Container (Prevents XSS via textContent) -->
         <div id="errorAlert" class="alert-error" role="alert">
+            <button type="button" class="alert-close" id="btnCloseError" aria-label="Close error">&times;</button>
             <strong>Upload Failed: </strong>
             <span id="errorMessage"></span>
         </div>
@@ -332,11 +472,18 @@
 
     <!-- 3. Results Section (Hidden until an upload succeeds) -->
     <section id="resultsSection" class="card" style="display: none;">
-        <h2>Processing & Matching Summary</h2>
-        <p style="margin-bottom: 16px;">
-            Batch: <code id="batchIdDisplay" class="mono"></code> |
-            CSV Location: <code id="csvPathDisplay" class="mono"></code>
-        </p>
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; flex-wrap: wrap; gap: 12px; border-bottom: 1px solid var(--border); padding-bottom: 14px;">
+            <div>
+                <h2 style="margin-bottom: 4px;">Processing &amp; Matching Summary</h2>
+                <p style="margin-bottom: 0; font-size: 0.88rem;">
+                    Batch: <code id="batchIdDisplay" class="mono" style="font-weight: 600;"></code> |
+                    CSV Location: <code id="csvPathDisplay" class="mono"></code>
+                </p>
+            </div>
+            <a id="btnGoToBatchHistory" href="/history" style="display: inline-flex; align-items: center; gap: 6px; font-size: 0.88rem; padding: 9px 16px; background-color: var(--primary); color: #ffffff; text-decoration: none; border-radius: 6px; font-weight: 600; box-shadow: 0 1px 2px rgba(0,0,0,0.05); transition: background-color 0.2s;">
+                <span>🚀 View in History &amp; Dispatch Reports</span> &rarr;
+            </a>
+        </div>
 
         <!-- Summary Metric Cards -->
         <div class="stats-grid">
@@ -390,15 +537,19 @@
     // ========================================================================
     const uploadForm = document.getElementById('uploadForm');
     const zipFileInput = document.getElementById('zipFileInput');
+    const fileSelectedBox = document.getElementById('fileSelectedBox');
+    const selectedFileName = document.getElementById('selectedFileName');
     const submitBtn = document.getElementById('submitBtn');
     const loadingIndicator = document.getElementById('loadingIndicator');
 
     const errorAlert = document.getElementById('errorAlert');
     const errorMessage = document.getElementById('errorMessage');
+    const btnCloseError = document.getElementById('btnCloseError');
 
     const resultsSection = document.getElementById('resultsSection');
     const batchIdDisplay = document.getElementById('batchIdDisplay');
     const csvPathDisplay = document.getElementById('csvPathDisplay');
+    const btnGoToBatchHistory = document.getElementById('btnGoToBatchHistory');
 
     const statTotal = document.getElementById('statTotal');
     const statMatched = document.getElementById('statMatched');
@@ -407,6 +558,29 @@
     const statInvalid = document.getElementById('statInvalid');
     const studentTableBody = document.getElementById('studentTableBody');
 
+    // ========================================================================
+    // INTERACTIVE FILE SELECTION FEEDBACK
+    // ========================================================================
+    if (zipFileInput) {
+        zipFileInput.addEventListener('change', function() {
+            if (this.files && this.files[0]) {
+                const file = this.files[0];
+                const sizeKb = (file.size / 1024).toFixed(1);
+                selectedFileName.textContent = `${file.name} (${sizeKb} KB)`;
+                fileSelectedBox.style.display = 'inline-flex';
+                errorAlert.style.display = 'none';
+            } else {
+                fileSelectedBox.style.display = 'none';
+                selectedFileName.textContent = '';
+            }
+        });
+    }
+
+    if (btnCloseError) {
+        btnCloseError.addEventListener('click', function() {
+            errorAlert.style.display = 'none';
+        });
+    }
 
     // ========================================================================
     // XSS PREVENTION HELPER: SAFELY CREATE TABLE CELLS
@@ -427,7 +601,6 @@
         }
         return td;
     }
-
 
     // ========================================================================
     // FETCH API & FORM SUBMISSION
@@ -459,6 +632,7 @@
 
         // 5. Disable submit button to prevent double-submissions while processing
         submitBtn.disabled = true;
+        submitBtn.textContent = '⏳ Processing Archive...';
         loadingIndicator.style.display = 'flex';
 
         try {
@@ -484,6 +658,11 @@
             // Safe text insertion for batch metadata
             batchIdDisplay.textContent = data.batch_id;
             csvPathDisplay.textContent = data.csv_path;
+
+            // Direct link to open this batch in history and simulate dispatch
+            if (btnGoToBatchHistory && data.batch_id) {
+                btnGoToBatchHistory.href = '/history?batch_id=' + encodeURIComponent(data.batch_id);
+            }
 
             // Update Summary Card counters
             const s = data.summary;
@@ -524,12 +703,16 @@
                 let badgeClass = 'badge-invalid';
                 if (student.status === 'MATCHED') {
                     badgeClass = 'badge-matched';
-                } else if (student.status === 'SENT_SIMULATED') {
+                } else if (student.status === 'SENT_SIMULATED' || student.status === 'SENT') {
                     badgeClass = 'badge-sent';
+                } else if (student.status === 'RETRY_QUEUED') {
+                    badgeClass = 'badge-retry';
                 } else if (student.status === 'MISSING_REPORT') {
                     badgeClass = 'badge-missing';
                 } else if (student.status === 'AMBIGUOUS_IMAGE') {
                     badgeClass = 'badge-ambiguous';
+                } else if (student.status === 'UNREGISTERED_STUDENT' || student.status === 'UNREGISTERED') {
+                    badgeClass = 'badge-unregistered';
                 }
 
                 badge.className = `badge ${badgeClass}`;
@@ -552,6 +735,7 @@
 
             // Reset file input so user can upload again if desired
             zipFileInput.value = '';
+            fileSelectedBox.style.display = 'none';
 
         } catch (networkError) {
             // Catches connectivity loss, DNS failures, or offline server
@@ -559,6 +743,7 @@
         } finally {
             // Re-enable submit button and hide loading indicator
             submitBtn.disabled = false;
+            submitBtn.textContent = 'Upload & Process Archive';
             loadingIndicator.style.display = 'none';
         }
     });

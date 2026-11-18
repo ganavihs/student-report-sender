@@ -60,7 +60,58 @@
         .nav-links {
             display: flex;
             align-items: center;
-            gap: 12px;
+            gap: 10px;
+            flex-wrap: wrap;
+        }
+
+        .nav-link {
+            text-decoration: none;
+            font-size: 0.88rem;
+            font-weight: 600;
+            padding: 7px 14px;
+            border-radius: 6px;
+            border: 1px solid var(--border);
+            background: #ffffff;
+            color: var(--text-main);
+            transition: all 0.2s;
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+        }
+
+        .nav-link.active {
+            background-color: var(--primary);
+            color: #ffffff;
+            border-color: var(--primary);
+        }
+
+        .nav-link:hover:not(.active) {
+            border-color: var(--primary);
+            color: var(--primary);
+        }
+
+        .modal-tabs {
+            display: flex;
+            gap: 8px;
+            margin-bottom: 12px;
+        }
+
+        .modal-tab-btn {
+            padding: 6px 14px;
+            border-radius: 6px;
+            border: 1px solid var(--border);
+            background: #f8fafc;
+            color: var(--text-muted);
+            font-size: 0.84rem;
+            font-weight: 600;
+            cursor: pointer;
+            transition: all 0.2s;
+        }
+
+        .modal-tab-btn.active {
+            background: var(--primary);
+            color: #ffffff;
+            border-color: var(--primary);
         }
 
         .btn-link {
@@ -91,6 +142,17 @@
             font-weight: 600;
         }
 
+        .badge-live {
+            background-color: #fef2f2;
+            color: #991b1b;
+            border: 1px solid #fecaca;
+            padding: 5px 12px;
+            border-radius: 9999px;
+            font-size: 0.8rem;
+            font-weight: 700;
+            box-shadow: 0 0 0 1px rgba(220, 38, 38, 0.2);
+        }
+
         .safe-banner {
             background-color: #eff6ff;
             border: 1px solid #bfdbfe;
@@ -104,6 +166,27 @@
             gap: 12px;
             font-size: 0.92rem;
             line-height: 1.4;
+        }
+
+        .live-banner {
+            background-color: #fef2f2;
+            border: 1px solid #fecaca;
+            border-left: 5px solid #dc2626;
+            color: #991b1b;
+            padding: 14px 18px;
+            border-radius: 8px;
+            margin-bottom: 24px;
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            font-size: 0.92rem;
+            line-height: 1.4;
+            box-shadow: 0 2px 4px rgba(220, 38, 38, 0.1);
+        }
+
+        .live-banner strong {
+            font-weight: 700;
+            color: #b91c1c;
         }
 
         .card {
@@ -219,6 +302,28 @@
             cursor: not-allowed;
         }
 
+        .btn-dispatch-live {
+            background-color: #dc2626;
+            color: #ffffff;
+            border: none;
+            border-radius: 6px;
+            padding: 8px 16px;
+            font-size: 0.88rem;
+            font-weight: 700;
+            cursor: pointer;
+            transition: background-color 0.2s;
+            box-shadow: 0 1px 3px rgba(220, 38, 38, 0.3);
+        }
+
+        .btn-dispatch-live:hover:not(:disabled) {
+            background-color: #b91c1c;
+        }
+
+        .btn-dispatch-live:disabled {
+            opacity: 0.6;
+            cursor: not-allowed;
+        }
+
         .alert-box {
             display: none;
             padding: 12px 16px;
@@ -320,6 +425,11 @@
             color: var(--sent);
         }
 
+        .badge-unregistered {
+            background-color: #ffedd5;
+            color: #c2410c;
+        }
+
         .mono {
             font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
             font-size: 0.84rem;
@@ -393,22 +503,52 @@
 <div class="container">
 
     <!-- Header -->
-    <header class="header">
-        <h1>Student Report Sender</h1>
+    <header class="header" style="flex-wrap: wrap; gap: 12px;">
+        <h1 style="font-size: 1.55rem; color: var(--primary);">Student Report Sender</h1>
         <div class="nav-links">
-            <a href="/" class="btn-link">⬅️ Back to Upload</a>
+            <a href="/" class="nav-link">📤 Upload Archive</a>
+            <a href="/history" class="nav-link active">📜 History &amp; Dispatch</a>
+            <a href="/students" class="nav-link">👥 Student Directory</a>
+            {% if safe_test_mode %}
             <span class="badge-safe">🛡️ Safe Test Mode: Active</span>
+            {% else %}
+            <span class="badge-live">⚠️ Live Dispatch Mode: Active</span>
+            {% endif %}
+            {% if current_faculty %}
+            <span style="font-size: 0.85rem; color: #334155; font-weight: 600; padding: 6px 10px; background: #f8fafc; border: 1px solid var(--border); border-radius: 6px;">
+                👤 {{ current_faculty.name }} ({{ current_faculty.username }})
+            </span>
+            <a href="/logout" class="nav-link" style="color: #b91c1c; border-color: #fca5a5;">🚪 Logout</a>
+            {% else %}
+            <a href="/login" class="nav-link">🔑 Login</a>
+            {% endif %}
         </div>
     </header>
 
-    <!-- Safe-Mode Banner -->
+    {% if batch_not_found %}
+    <div class="alert-box alert-box-error" style="display: block; margin-bottom: 20px;">
+        ⚠️ Requested batch <code class="mono">{{ batch_not_found }}</code> was not found in the database. Showing the most recent batch instead.
+    </div>
+    {% endif %}
+
+    <!-- Safe / Live Mode Banner -->
+    {% if safe_test_mode %}
     <div class="safe-banner">
         <span style="font-size: 1.3rem;">🛡️</span>
         <div>
-            <strong>STAGE 7 DISPATCH PREVIEW & AUDIT:</strong>
+            <strong>SAFE TEST MODE &amp; DISPATCH AUDIT:</strong>
             Preview eligible student records before confirming. SAFE_TEST_MODE is strictly enforced: zero real WhatsApp messages are dispatched, and duplicate sends are automatically blocked.
         </div>
     </div>
+    {% else %}
+    <div class="live-banner">
+        <span style="font-size: 1.3rem;">⚠️</span>
+        <div>
+            <strong>LIVE DISPATCH MODE ACTIVE (HIGH CAUTION):</strong>
+            Real WhatsApp sending is currently enabled. Confirming any dispatch will open WhatsApp Web and send actual marks card attachments to student and parent phone numbers.
+        </div>
+    </div>
+    {% endif %}
 
     <!-- Batches Overview Section -->
     <section class="card">
@@ -503,18 +643,21 @@
                     🔄 Retry Selected
                 </button>
             </div>
-            <button id="btnOpenSendPreview" class="btn-dispatch" type="button" data-batch-id="{{ selected_batch.batch_id }}">
-                👁️ Preview & Dispatch Eligible Reports
+            <button id="btnOpenSendPreview" class="{{ 'btn-dispatch' if safe_test_mode else 'btn-dispatch-live' }}" type="button" data-batch-id="{{ selected_batch.batch_id }}">
+                👁️ Preview &amp; Dispatch Eligible Reports
             </button>
         </div>
 
         <!-- Dynamic Notification Box -->
-        <div id="statusAlert" class="alert-box"></div>
+        <div id="statusAlert" class="alert-box">
+            <button type="button" class="alert-close" id="btnCloseStatusAlert" aria-label="Close message" style="float: right; background: none; border: none; font-size: 1.2rem; cursor: pointer; color: inherit; line-height: 1;">&times;</button>
+            <span id="statusAlertMessage"></span>
+        </div>
 
         <!-- Per-Student Records Table -->
         <h3>Student Records ({{ records|length }})</h3>
         <p style="margin-top: 4px; font-size: 0.85rem; color: var(--text-muted);">
-            Privacy protected: Phone numbers are strictly masked (***-***-XXXX). Select failed records to retry, or use the dispatch button to simulate sending matched reports.
+            Privacy protected: Phone numbers are strictly masked (***-***-XXXX). Select failed records to retry, or use the dispatch button to {{ 'simulate sending' if safe_test_mode else 'send' }} matched reports.
         </p>
 
         <div class="table-container" style="margin-top: 10px;">
@@ -524,6 +667,7 @@
                         <th style="width: 40px; text-align: center;">Select</th>
                         <th>#</th>
                         <th>Student USN</th>
+                        <th>Student Phone</th>
                         <th>Parent Phone</th>
                         <th>Report Image</th>
                         <th>Status</th>
@@ -543,7 +687,8 @@
                         </td>
                         <td>{{ loop.index }}</td>
                         <td class="mono"><strong>{{ r.usn }}</strong></td>
-                        <td class="mono">{{ r.masked_phone }}</td>
+                        <td class="mono">{{ r.student_phone_masked | default('N/A') }}</td>
+                        <td class="mono">{{ r.parent_phone_masked | default(r.masked_phone) }}</td>
                         <td class="mono">
                             {% if r.report_file %}
                                 {{ r.report_file }}
@@ -554,16 +699,36 @@
                         <td class="status-cell">
                             {% if r.status == 'MATCHED' %}
                                 <span class="badge badge-matched">MATCHED</span>
-                            {% elif r.status == 'SENT_SIMULATED' %}
-                                <span class="badge badge-sent">SENT_SIMULATED</span>
+                            {% elif r.status in ['SENT_SIMULATED', 'SENT'] %}
+                                <span class="badge badge-sent">{{ r.status }}</span>
+                                {% if r.sent_at %}
+                                    <div class="sent-time" style="font-size: 0.74rem; color: #047857; margin-top: 3px; font-weight: 500;">🕒 {{ r.sent_at }}</div>
+                                {% endif %}
+                            {% elif r.status == 'PARTIAL_FAILURE' %}
+                                <span class="badge badge-invalid">PARTIAL_FAILURE</span>
                             {% elif r.status == 'MISSING_REPORT' %}
                                 <span class="badge badge-missing">MISSING_REPORT</span>
                             {% elif r.status == 'AMBIGUOUS_IMAGE' %}
                                 <span class="badge badge-ambiguous">AMBIGUOUS_IMAGE</span>
                             {% elif r.status == 'RETRY_QUEUED' %}
                                 <span class="badge badge-retry">RETRY_QUEUED</span>
+                                {% if r.last_retry_at %}
+                                    <div class="retry-time" style="font-size: 0.74rem; color: #0284c7; margin-top: 3px; font-weight: 500;">🕒 {{ r.last_retry_at }}</div>
+                                {% endif %}
+                            {% elif r.status in ['UNREGISTERED_STUDENT', 'UNREGISTERED'] %}
+                                <span class="badge badge-unregistered">UNREGISTERED</span>
                             {% else %}
                                 <span class="badge badge-invalid">{{ r.status }}</span>
+                            {% endif %}
+                            {% if r.student_send_status and r.student_send_status != 'PENDING' %}
+                            <div style="font-size: 0.72rem; color: #475569; margin-top: 3px;">
+                                📱 Student: <strong>{{ r.student_send_status }}</strong>
+                            </div>
+                            {% endif %}
+                            {% if r.parent_send_status and r.parent_send_status != 'PENDING' %}
+                            <div style="font-size: 0.72rem; color: #475569;">
+                                👪 Parent: <strong>{{ r.parent_send_status }}</strong>
+                            </div>
                             {% endif %}
                         </td>
                         <td class="retry-count-cell" style="text-align: center;">
@@ -582,26 +747,42 @@
     <div id="previewModal" class="modal-overlay">
         <div class="modal-card">
             <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--border); padding-bottom: 12px;">
-                <h3 style="font-size: 1.25rem; color: var(--text-main);">Dispatch Preview & Confirmation</h3>
+                <h3 style="font-size: 1.25rem; color: var(--text-main);">Dispatch Preview &amp; Audit</h3>
                 <button id="btnCloseModal" type="button" style="background: none; border: none; font-size: 1.5rem; cursor: pointer; color: var(--text-muted);">&times;</button>
             </div>
 
             <div class="modal-body">
-                <div class="safe-banner" style="margin-bottom: 14px;">
-                    <span>🛡️</span>
-                    <div>
+                <div id="previewModalBanner" class="{{ 'safe-banner' if safe_test_mode else 'live-banner' }}" style="margin-bottom: 14px;">
+                    <span id="previewModalBannerIcon" style="font-size: 1.2rem;">{{ '🛡️' if safe_test_mode else '⚠️' }}</span>
+                    <div id="previewModalBannerText">
+                        {% if safe_test_mode %}
                         <strong>SAFE TEST SIMULATION:</strong>
                         No WhatsApp messages or network calls will occur. Status will be recorded as <code>SENT_SIMULATED</code>.
+                        {% else %}
+                        <strong>LIVE WHATSAPP SEND (ACTION REQUIRED):</strong>
+                        WhatsApp Web will launch via PyWhatKit and send actual marks card images to registered student and parent numbers.
+                        {% endif %}
                     </div>
                 </div>
 
                 <p id="previewSummaryText" style="font-size: 0.92rem; color: var(--text-main); font-weight: 500; margin-bottom: 12px;"></p>
 
+                <!-- Modal Tabs: Eligible vs Ineligible -->
+                <div class="modal-tabs">
+                    <button id="tabEligible" type="button" class="modal-tab-btn active">
+                        Eligible to Dispatch (<span id="eligibleBadgeCount">0</span>)
+                    </button>
+                    <button id="tabIneligible" type="button" class="modal-tab-btn">
+                        Ineligible / Excluded (<span id="ineligibleBadgeCount">0</span>)
+                    </button>
+                </div>
+
                 <div class="table-container" style="max-height: 250px; overflow-y: auto;">
                     <table>
-                        <thead>
+                        <thead id="previewThead">
                             <tr>
                                 <th>USN</th>
+                                <th>Student Phone</th>
                                 <th>Parent Phone</th>
                                 <th>Report Attachment</th>
                                 <th>Sample Message Body</th>
@@ -616,7 +797,9 @@
 
             <div style="display: flex; justify-content: flex-end; gap: 10px; border-top: 1px solid var(--border); padding-top: 14px;">
                 <button id="btnCancelModal" type="button" class="btn-link">Cancel</button>
-                <button id="btnConfirmSend" type="button" class="btn-dispatch">Confirm & Simulate Send</button>
+                <button id="btnConfirmSend" type="button" class="{{ 'btn-dispatch' if safe_test_mode else 'btn-dispatch-live' }}" data-live-mode="{{ 'false' if safe_test_mode else 'true' }}">
+                    {% if safe_test_mode %}Confirm &amp; Simulate Send{% else %}🚀 Confirm &amp; Send Live WhatsApp{% endif %}
+                </button>
             </div>
         </div>
     </div>
@@ -631,6 +814,8 @@
     const btnRetrySelected = document.getElementById('btnRetrySelected');
     const btnOpenSendPreview = document.getElementById('btnOpenSendPreview');
     const statusAlert = document.getElementById('statusAlert');
+    const statusAlertMessage = document.getElementById('statusAlertMessage');
+    const btnCloseStatusAlert = document.getElementById('btnCloseStatusAlert');
     const recordCheckboxes = document.querySelectorAll('.record-checkbox');
 
     const previewModal = document.getElementById('previewModal');
@@ -638,17 +823,56 @@
     const btnCancelModal = document.getElementById('btnCancelModal');
     const btnConfirmSend = document.getElementById('btnConfirmSend');
     const previewSummaryText = document.getElementById('previewSummaryText');
+    const previewThead = document.getElementById('previewThead');
     const previewTbody = document.getElementById('previewTbody');
+    const tabEligible = document.getElementById('tabEligible');
+    const tabIneligible = document.getElementById('tabIneligible');
+    const eligibleBadgeCount = document.getElementById('eligibleBadgeCount');
+    const ineligibleBadgeCount = document.getElementById('ineligibleBadgeCount');
+
+    let currentPreviewData = { eligible: [], ineligible: [] };
 
     // ========================================================================
-    // RETRY WORKFLOW
+    // DYNAMIC CHECKBOX COUNTING & RETRY BUTTON UX
     // ========================================================================
+    function updateRetryButtonState() {
+        if (!btnRetrySelected) return;
+
+        let checkedCount = 0;
+        let enabledCount = 0;
+
+        recordCheckboxes.forEach(cb => {
+            if (!cb.disabled) {
+                enabledCount++;
+                if (cb.checked) {
+                    checkedCount++;
+                }
+            }
+        });
+
+        btnRetrySelected.textContent = `🔄 Retry Selected (${checkedCount})`;
+        btnRetrySelected.disabled = (checkedCount === 0);
+
+        if (selectAllCheckbox) {
+            selectAllCheckbox.checked = (enabledCount > 0 && checkedCount === enabledCount);
+        }
+    }
+
+    // Attach change listener to each individual checkbox
+    recordCheckboxes.forEach(cb => {
+        cb.addEventListener('change', updateRetryButtonState);
+    });
+
+    // Initial button state evaluation
+    updateRetryButtonState();
+
     if (selectAllCheckbox) {
         selectAllCheckbox.addEventListener('change', function() {
             const isChecked = this.checked;
             recordCheckboxes.forEach(cb => {
                 if (!cb.disabled) cb.checked = isChecked;
             });
+            updateRetryButtonState();
         });
     }
 
@@ -692,6 +916,15 @@
                                     badge.className = 'badge badge-retry';
                                     badge.textContent = item.status;
                                     statusCell.appendChild(badge);
+
+                                    const timeDiv = document.createElement('div');
+                                    timeDiv.className = 'retry-time';
+                                    timeDiv.style.fontSize = '0.74rem';
+                                    timeDiv.style.color = '#0284c7';
+                                    timeDiv.style.marginTop = '3px';
+                                    timeDiv.style.fontWeight = '500';
+                                    timeDiv.textContent = `🕒 Just now`;
+                                    statusCell.appendChild(timeDiv);
                                 }
                                 const countCell = row.querySelector('.retry-count-cell');
                                 if (countCell) {
@@ -712,20 +945,142 @@
                         });
                     }
                     if (selectAllCheckbox) selectAllCheckbox.checked = false;
+                    updateRetryButtonState();
                     showAlert(`Successfully queued ${data.retried_count} record(s) for retry. (Skipped: ${data.skipped_count})`, true);
                 }
             } catch (err) {
                 showAlert("Network error: Unable to reach the server to submit retries.", false);
             } finally {
-                btnRetrySelected.disabled = false;
-                btnRetrySelected.textContent = "🔄 Retry Selected";
+                updateRetryButtonState();
             }
         });
     }
 
     // ========================================================================
-    // PREVIEW & CONFIRM DISPATCH WORKFLOW
+    // PREVIEW & CONFIRM DISPATCH WORKFLOW WITH MODAL TABS
     // ========================================================================
+    function renderPreviewTab(tabName) {
+        previewTbody.innerHTML = '';
+        previewThead.innerHTML = '';
+
+        const headerTr = document.createElement('tr');
+
+        if (tabName === 'eligible') {
+            if (tabEligible) tabEligible.classList.add('active');
+            if (tabIneligible) tabIneligible.classList.remove('active');
+            if (btnConfirmSend) btnConfirmSend.style.display = 'inline-block';
+
+            ['USN', 'Student Phone', 'Parent Phone', 'Report Attachment', 'Sample Message Body'].forEach(text => {
+                const th = document.createElement('th');
+                th.textContent = text;
+                headerTr.appendChild(th);
+            });
+            previewThead.appendChild(headerTr);
+
+            if (currentPreviewData.eligible.length === 0) {
+                const tr = document.createElement('tr');
+                const td = document.createElement('td');
+                td.colSpan = 5;
+                td.style.textAlign = 'center';
+                td.style.color = '#64748b';
+                td.style.padding = '18px';
+                td.textContent = 'No eligible records available to dispatch (all may be already sent or missing images).';
+                tr.appendChild(td);
+                previewTbody.appendChild(tr);
+                if (btnConfirmSend) btnConfirmSend.disabled = true;
+            } else {
+                if (btnConfirmSend) btnConfirmSend.disabled = false;
+                currentPreviewData.eligible.forEach(rec => {
+                    const tr = document.createElement('tr');
+
+                    const tdUsn = document.createElement('td');
+                    tdUsn.className = 'mono';
+                    tdUsn.style.fontWeight = '600';
+                    tdUsn.textContent = rec.usn;
+                    tr.appendChild(tdUsn);
+
+                    const tdStudentPhone = document.createElement('td');
+                    tdStudentPhone.className = 'mono';
+                    tdStudentPhone.textContent = rec.student_phone_masked || rec.masked_phone || 'N/A';
+                    tr.appendChild(tdStudentPhone);
+
+                    const tdPhone = document.createElement('td');
+                    tdPhone.className = 'mono';
+                    tdPhone.textContent = rec.parent_phone_masked || rec.masked_phone;
+                    tr.appendChild(tdPhone);
+
+                    const tdFile = document.createElement('td');
+                    tdFile.className = 'mono';
+                    tdFile.textContent = rec.report_file;
+                    tr.appendChild(tdFile);
+
+                    const tdMsg = document.createElement('td');
+                    tdMsg.style.fontSize = '0.82rem';
+                    tdMsg.style.color = '#334155';
+                    tdMsg.textContent = rec.preview_message;
+                    tr.appendChild(tdMsg);
+
+                    previewTbody.appendChild(tr);
+                });
+            }
+
+        } else {
+            // Ineligible / Excluded Tab
+            if (tabIneligible) tabIneligible.classList.add('active');
+            if (tabEligible) tabEligible.classList.remove('active');
+            if (btnConfirmSend) btnConfirmSend.style.display = 'none';
+
+            ['USN', 'Parent Phone', 'Status / Reason Excluded'].forEach(text => {
+                const th = document.createElement('th');
+                th.textContent = text;
+                headerTr.appendChild(th);
+            });
+            previewThead.appendChild(headerTr);
+
+            if (currentPreviewData.ineligible.length === 0) {
+                const tr = document.createElement('tr');
+                const td = document.createElement('td');
+                td.colSpan = 3;
+                td.style.textAlign = 'center';
+                td.style.color = '#64748b';
+                td.style.padding = '18px';
+                td.textContent = (currentPreviewData.safe_mode === false) ? 'All records in this batch are eligible for WhatsApp dispatch!' : 'All records in this batch are eligible for simulated dispatch!';
+                tr.appendChild(td);
+                previewTbody.appendChild(tr);
+            } else {
+                currentPreviewData.ineligible.forEach(rec => {
+                    const tr = document.createElement('tr');
+
+                    const tdUsn = document.createElement('td');
+                    tdUsn.className = 'mono';
+                    tdUsn.style.fontWeight = '600';
+                    tdUsn.textContent = rec.usn;
+                    tr.appendChild(tdUsn);
+
+                    const tdPhone = document.createElement('td');
+                    tdPhone.className = 'mono';
+                    tdPhone.textContent = rec.masked_phone;
+                    tr.appendChild(tdPhone);
+
+                    const tdReason = document.createElement('td');
+                    tdReason.style.fontSize = '0.84rem';
+                    tdReason.style.color = '#b91c1c';
+                    tdReason.textContent = rec.reason;
+                    tr.appendChild(tdReason);
+
+                    previewTbody.appendChild(tr);
+                });
+            }
+        }
+    }
+
+    if (tabEligible) {
+        tabEligible.addEventListener('click', () => renderPreviewTab('eligible'));
+    }
+    if (tabIneligible) {
+        tabIneligible.addEventListener('click', () => renderPreviewTab('ineligible'));
+    }
+
     if (btnOpenSendPreview) {
         btnOpenSendPreview.addEventListener('click', async function() {
             const batchId = this.getAttribute('data-batch-id');
@@ -748,51 +1103,48 @@
                     return;
                 }
 
-                // Render preview records safely with textContent
-                previewTbody.innerHTML = '';
-                previewSummaryText.textContent = `Found ${data.eligible_count} eligible report(s) ready for dispatch simulation. (${data.ineligible_count} ineligible/already sent).`;
+                currentPreviewData.eligible = data.eligible_records || [];
+                currentPreviewData.ineligible = data.ineligible_records || [];
+                currentPreviewData.safe_mode = data.safe_mode;
 
-                if (data.eligible_records.length === 0) {
-                    const tr = document.createElement('tr');
-                    const td = document.createElement('td');
-                    td.colSpan = 4;
-                    td.style.textAlign = 'center';
-                    td.style.color = '#64748b';
-                    td.textContent = 'No eligible records available to dispatch (all may be already sent or missing images).';
-                    tr.appendChild(td);
-                    previewTbody.appendChild(tr);
-                    btnConfirmSend.disabled = true;
-                } else {
-                    btnConfirmSend.disabled = false;
-                    data.eligible_records.forEach(rec => {
-                        const tr = document.createElement('tr');
+                const isLiveMode = (data.safe_mode === false);
 
-                        const tdUsn = document.createElement('td');
-                        tdUsn.className = 'mono';
-                        tdUsn.style.fontWeight = '600';
-                        tdUsn.textContent = rec.usn;
-                        tr.appendChild(tdUsn);
+                // Update Preview Modal Banner dynamically
+                const modalBanner = document.getElementById('previewModalBanner');
+                const modalBannerIcon = document.getElementById('previewModalBannerIcon');
+                const modalBannerText = document.getElementById('previewModalBannerText');
 
-                        const tdPhone = document.createElement('td');
-                        tdPhone.className = 'mono';
-                        tdPhone.textContent = rec.masked_phone;
-                        tr.appendChild(tdPhone);
-
-                        const tdFile = document.createElement('td');
-                        tdFile.className = 'mono';
-                        tdFile.textContent = rec.report_file;
-                        tr.appendChild(tdFile);
-
-                        const tdMsg = document.createElement('td');
-                        tdMsg.style.fontSize = '0.82rem';
-                        tdMsg.style.color = '#334155';
-                        tdMsg.textContent = rec.preview_message;
-                        tr.appendChild(tdMsg);
-
-                        previewTbody.appendChild(tr);
-                    });
+                if (modalBanner && modalBannerIcon && modalBannerText) {
+                    if (isLiveMode) {
+                        modalBanner.className = 'live-banner';
+                        modalBannerIcon.textContent = '⚠️';
+                        modalBannerText.innerHTML = '<strong>LIVE WHATSAPP SEND (ACTION REQUIRED):</strong> Confirming will launch WhatsApp Web via PyWhatKit and send actual marks card images to registered student and parent numbers.';
+                    } else {
+                        modalBanner.className = 'safe-banner';
+                        modalBannerIcon.textContent = '🛡️';
+                        modalBannerText.innerHTML = '<strong>SAFE TEST SIMULATION:</strong> No WhatsApp messages or network calls will occur. Status will be recorded as <code>SENT_SIMULATED</code>.';
+                    }
                 }
 
+                // Update Confirm Button dynamically
+                if (btnConfirmSend) {
+                    btnConfirmSend.setAttribute('data-live-mode', isLiveMode ? 'true' : 'false');
+                    if (isLiveMode) {
+                        btnConfirmSend.className = 'btn-dispatch-live';
+                        btnConfirmSend.innerHTML = '🚀 Confirm &amp; Send Live WhatsApp';
+                    } else {
+                        btnConfirmSend.className = 'btn-dispatch';
+                        btnConfirmSend.textContent = 'Confirm & Simulate Send';
+                    }
+                }
+
+                if (eligibleBadgeCount) eligibleBadgeCount.textContent = data.eligible_count;
+                if (ineligibleBadgeCount) ineligibleBadgeCount.textContent = data.ineligible_count;
+
+                const modeAction = isLiveMode ? 'LIVE WhatsApp dispatch' : 'dispatch simulation';
+                previewSummaryText.textContent = `Batch ${data.batch_id}: Found ${data.eligible_count} report(s) ready for ${modeAction}. (${data.ineligible_count} excluded).`;
+
+                renderPreviewTab('eligible');
                 previewModal.style.display = 'flex';
 
             } catch (err) {
@@ -818,8 +1170,9 @@
             const batchId = btnOpenSendPreview.getAttribute('data-batch-id');
             if (!batchId) return;
 
+            const isLive = (btnConfirmSend.getAttribute('data-live-mode') === 'true');
             btnConfirmSend.disabled = true;
-            btnConfirmSend.textContent = "⏳ Simulating Dispatch...";
+            btnConfirmSend.textContent = isLive ? "⏳ Sending Live Messages via WhatsApp Web..." : "⏳ Simulating Dispatch...";
 
             try {
                 const res = await fetch('/api/send/confirm', {
@@ -831,52 +1184,112 @@
 
                 closeModal();
 
-                if (!res.ok || !data.success) {
-                    showAlert(data.error || "Failed to confirm dispatch.", false);
+                if (!res.ok || (!data.success && (!data.dispatched || data.dispatched.length === 0))) {
+                    showAlert(data.message || data.error || "Failed to confirm dispatch.", false);
                 } else {
-                    // Update table rows to SENT_SIMULATED
+                    const isLiveCompleted = (data.safe_mode === false || isLive);
+                    // Update table rows based on true status (SENT, SENT_SIMULATED, FAILED, PARTIAL_FAILURE)
                     if (data.dispatched && data.dispatched.length > 0) {
                         data.dispatched.forEach(item => {
                             const row = document.getElementById('row-' + item.id);
                             if (row) {
                                 const statusCell = row.querySelector('.status-cell');
+                                const isSent = (item.status === 'SENT' || item.status === 'SENT_SIMULATED');
                                 if (statusCell) {
                                     statusCell.innerHTML = '';
                                     const badge = document.createElement('span');
-                                    badge.className = 'badge badge-sent';
+                                    let badgeClass = 'badge-sent';
+                                    if (item.status === 'FAILED') {
+                                        badgeClass = 'badge-invalid';
+                                    } else if (item.status === 'PARTIAL_FAILURE') {
+                                        badgeClass = 'badge-ambiguous';
+                                    }
+                                    badge.className = 'badge ' + badgeClass;
                                     badge.textContent = item.status;
                                     statusCell.appendChild(badge);
+
+                                    if (isSent && item.sent_at) {
+                                        const timeDiv = document.createElement('div');
+                                        timeDiv.className = 'sent-time';
+                                        timeDiv.style.fontSize = '0.74rem';
+                                        timeDiv.style.color = '#047857';
+                                        timeDiv.style.marginTop = '3px';
+                                        timeDiv.style.fontWeight = '500';
+                                        timeDiv.textContent = `🕒 ${item.sent_at}`;
+                                        statusCell.appendChild(timeDiv);
+                                    }
                                 }
                                 const detailsCell = row.querySelector('.details-cell');
                                 if (detailsCell) {
-                                    detailsCell.textContent = `Simulated dispatch at ${item.sent_at} to ${item.masked_phone} with report '${item.report_file}'.`;
+                                    if (item.status === 'FAILED') {
+                                        const errDetail = (item.recipients && item.recipients.parent && item.recipients.parent.error) ||
+                                                          (item.recipients && item.recipients.student && item.recipients.student.error) ||
+                                                          item.error || 'WhatsApp Web dispatch failure';
+                                        detailsCell.textContent = `Dispatch failed: ${errDetail}`;
+                                    } else if (item.status === 'PARTIAL_FAILURE') {
+                                        detailsCell.textContent = `Partial dispatch: Check student/parent sending status.`;
+                                    } else {
+                                        const modeLabel = isLiveCompleted ? "Live WhatsApp dispatch" : "Simulated dispatch";
+                                        detailsCell.textContent = `${modeLabel} at ${item.sent_at} to ${item.masked_phone} with report '${item.report_file}'.`;
+                                    }
                                 }
                                 const cb = row.querySelector('.record-checkbox');
                                 if (cb) {
-                                    cb.checked = false;
-                                    cb.disabled = true;
-                                    cb.title = "Record has already been dispatched";
+                                    if (isSent) {
+                                        cb.checked = false;
+                                        cb.disabled = true;
+                                        cb.title = "Record has already been dispatched";
+                                    } else {
+                                        cb.checked = false;
+                                        cb.disabled = false;
+                                        cb.title = "Record failed; eligible for retry";
+                                    }
                                 }
                             }
                         });
                     }
 
-                    const alertMsg = `Dispatch simulation completed successfully: ${data.dispatched_count} report(s) dispatched. (Duplicate sends blocked: ${data.skipped_count}).`;
-                    showAlert(alertMsg, true);
+                    updateRetryButtonState();
+
+                    const modeTitle = isLiveCompleted ? "Live WhatsApp dispatch" : "Dispatch simulation";
+                    const successCount = (typeof data.success_count !== 'undefined') ? data.success_count : (data.dispatched_count || 0);
+                    const failedCount = (typeof data.failed_count !== 'undefined') ? data.failed_count : 0;
+
+                    if (failedCount > 0 && successCount === 0) {
+                        showAlert(`⚠️ ${modeTitle} failed: 0 sent, ${failedCount} report(s) failed. See table details to retry.`, false);
+                    } else if (failedCount > 0) {
+                        showAlert(`⚠️ ${modeTitle} completed with issues: ${successCount} sent, ${failedCount} failed. (Duplicate sends blocked: ${data.skipped_count}).`, false);
+                    } else {
+                        showAlert(`✅ ${modeTitle} completed successfully: ${successCount} report(s) dispatched. (Duplicate sends blocked: ${data.skipped_count}).`, true);
+                    }
                 }
             } catch (err) {
                 closeModal();
                 showAlert("Network error during dispatch confirmation.", false);
             } finally {
                 btnConfirmSend.disabled = false;
-                btnConfirmSend.textContent = "Confirm & Simulate Send";
+                if (isLive) {
+                    btnConfirmSend.className = 'btn-dispatch-live';
+                    btnConfirmSend.innerHTML = '🚀 Confirm &amp; Send Live WhatsApp';
+                } else {
+                    btnConfirmSend.className = 'btn-dispatch';
+                    btnConfirmSend.textContent = 'Confirm & Simulate Send';
+                }
             }
         });
     }
 
+    if (btnCloseStatusAlert) {
+        btnCloseStatusAlert.addEventListener('click', hideAlert);
+    }
+
     function showAlert(msg, isSuccess) {
         if (!statusAlert) return;
-        statusAlert.textContent = msg;
+        if (statusAlertMessage) {
+            statusAlertMessage.textContent = msg;
+        } else {
+            statusAlert.textContent = msg;
+        }
         statusAlert.className = 'alert-box ' + (isSuccess ? 'alert-box-success' : 'alert-box-error');
         statusAlert.style.display = 'block';
     }
@@ -884,7 +1297,7 @@
     function hideAlert() {
         if (!statusAlert) return;
         statusAlert.style.display = 'none';
-        statusAlert.textContent = '';
+        if (statusAlertMessage) statusAlertMessage.textContent = '';
     }
 </script>
 
